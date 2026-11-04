@@ -6,6 +6,7 @@ const migrations = [
   [3, new URL("./migrations/003-thinking-replies.sql", import.meta.url)],
   [4, new URL("./migrations/004-relational-audit.sql", import.meta.url)],
   [5, new URL("./migrations/005-wide-turn-log.sql", import.meta.url)],
+  [6, new URL("./migrations/006-command-log.sql", import.meta.url)],
 ] as const;
 
 export const latestMigration = migrations.at(-1)![0];

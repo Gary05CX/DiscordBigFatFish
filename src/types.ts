@@ -55,8 +55,30 @@ export interface Audit {
 
 export type DeliveryOutcome = "sent" | "delivery_failed" | "delivery_unknown";
 
+export interface CommandInvocation {
+  interactionId: string;
+  guildId: string | null;
+  channelId: string | null;
+  actorId: string;
+  userNickname: string;
+  commandName: string;
+  occurredAt: string;
+}
+
+export interface CommandResult {
+  outcome: "succeeded" | "no_change" | "no_data" | "denied" | "failed" | "ignored";
+  code: string;
+  reply?: string;
+  installation?: { changed: boolean; enabled: boolean };
+}
+
+export type CommandReplyStatus = "sent" | "failed" | "unknown";
+
 export type JournalEntry =
   | { kind: "channel"; channel: ChannelObservation }
+  | { kind: "command_received"; invocation: CommandInvocation }
+  | { kind: "command_result"; interactionId: string; completedAt: string; result: CommandResult }
+  | { kind: "command_reply"; interactionId: string; status: CommandReplyStatus }
   | {
       kind: "incoming";
       channel: ChannelObservation;

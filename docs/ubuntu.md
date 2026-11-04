@@ -147,14 +147,19 @@ FROM audit_search_sources WHERE turn_id = '<MESSAGE_ID>' ORDER BY sequence, sour
 
 更新前依上節流程停止 Bot 並備份資料庫，再執行 `bun run db:migrate`。腳本按版本執行第 004 號和第 005 號遷移，把舊的訊息快照與稽核負載拆成有型別的欄位，並用原始模型請求和稽核紀錄回填 `turn_log`。舊紀錄缺少的欄位可保留 `NULL`。舊審查拒絕若只有判定，會顯示通用拒絕代碼。版本已套用時，重跑腳本會跳過該版本。
 
-頻道指令稽核記錄每次有效的 `/install` 與 `/uninstall`。`changed` 標示這次是否改變狀態，`occurred_at` 來自 Discord 互動時間。遷移也會將原先仍啟用的頻道補記為 `legacy:` 開頭的安裝事件。
+`command_log` 每個 Bot 收到的 slash command 一列，包含 `/install`、`/uninstall` 和 `/usage`。用 `outcome` 和 `result_code` 查詢成功、設定已是所需狀態、權限拒絕、用量為空或執行失敗。安裝指令的 `setting_changed` 與 `installed_after` 分別記錄是否改變設定及執行後的狀態。`occurred_at` 是 Discord 互動時間，`completed_at` 是 Bot 確定處理結果的時間。
 
 ```sql
-SELECT occurred_at, guild_id, channel_id, actor_id, action, changed, interaction_id
-FROM channel_installation_events
+SELECT occurred_at, completed_at, guild_id, channel_id, actor_id, user_nickname,
+       command_name, outcome, result_code, setting_changed, installed_after,
+       reply_text, reply_status, interaction_id
+FROM command_log
 WHERE guild_id = '<GUILD_ID>' AND channel_id = '<CHANNEL_ID>'
-ORDER BY occurred_at DESC, interaction_id DESC;
+ORDER BY occurred_at DESC
+LIMIT 50;
 ```
+
+`reply_text` 是送出前記下的回覆文字。`reply_status = 'sent'` 表示 Discord 已確認送出，`failed` 表示 Discord 明確拒絕，`unknown` 表示無法確認送達。第 006 號遷移會從 `channel_installation_events` 回填既有安裝紀錄，當時未保存的暱稱、回覆和送達狀態保留 `NULL`。Bot 重啟後會補記已寫入安裝歷史的設定結果，並將其餘尚未定案的指令標記為 `interrupted`。這張表包含只有執行者可見的指令回覆，應由授權管理員查閱。
 
 `journalctl` 顯示服務狀態與錯誤代碼。PostgreSQL 暫停時，已收到的事件保存在 `/var/lib/discordbigfatfish/inbox`，復原後依序入庫。佇列上限為 256 MiB，保留其中 16 MiB 給正在處理的稽核。監控磁碟容量、`journal_full`、`journal_flush_failed` 和 `delivery_unknown`。Bot 離線期間以 Discord 實際補送的事件為準。回覆時也會在權限允許下按需讀取近期前文。
 
@@ -165,10 +170,11 @@ sudo systemctl stop discordbigfatfish
 run_release -e 'process.env.SPOOL_DIR = "/var/lib/discordbigfatfish/inbox"; await import("./scripts/replay-journal.ts")'
 ```
 
-依使用者 ID 或訊息 ID 核對 `messages` 和 `audit_events`，確認要清除的頻道。以下做法會移除該頻道所有對話與稽核，包含其他人的對話及引用的前文。請在交易內先驗證頻道 ID 和影響範圍。刪除 `channels` 也會移除 `/install` 設定。
+依使用者 ID、訊息 ID 或指令互動 ID 核對 `messages`、`audit_events` 和 `command_log`，確認要清除的頻道。以下做法會移除該頻道所有對話與稽核，包含其他人的對話及引用的前文。請在交易內先驗證頻道 ID 和影響範圍。刪除 `channels` 也會移除 `/install` 設定。
 
 ```sql
 BEGIN;
+DELETE FROM command_log WHERE channel_id = '<CHANNEL_ID>';
 DELETE FROM turns WHERE channel_id = '<CHANNEL_ID>';
 DELETE FROM messages WHERE channel_id = '<CHANNEL_ID>';
 DELETE FROM channels WHERE id = '<CHANNEL_ID>';

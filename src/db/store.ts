@@ -197,6 +197,30 @@ export class PostgresStore {
       const receipt = await tx`INSERT INTO journal_receipts VALUES (${id})
         ON CONFLICT DO NOTHING RETURNING id`;
       if (!receipt.length) return;
+      if (entry.kind === "command_received") {
+        const command = entry.invocation;
+        await tx`INSERT INTO command_log (
+          interaction_id, guild_id, channel_id, actor_id, user_nickname, command_name, occurred_at, outcome
+        ) VALUES (${command.interactionId}, ${command.guildId}, ${command.channelId},
+          ${command.actorId}, ${command.userNickname}, ${command.commandName}, ${command.occurredAt}, 'received')
+          ON CONFLICT (interaction_id) DO NOTHING`;
+        return;
+      }
+      if (entry.kind === "command_result") {
+        const result = entry.result;
+        await tx`UPDATE command_log SET outcome = ${result.outcome}, result_code = ${result.code},
+          completed_at = ${entry.completedAt}, reply_text = ${result.reply ?? null},
+          reply_status = ${result.reply === undefined ? null : "pending"},
+          setting_changed = ${result.installation?.changed ?? null},
+          installed_after = ${result.installation?.enabled ?? null}
+          WHERE interaction_id = ${entry.interactionId} AND outcome = 'received'`;
+        return;
+      }
+      if (entry.kind === "command_reply") {
+        await tx`UPDATE command_log SET reply_status = ${entry.status}
+          WHERE interaction_id = ${entry.interactionId} AND reply_status = 'pending'`;
+        return;
+      }
       if (entry.kind === "channel") {
         await observe(tx, entry.channel);
         return;
@@ -264,6 +288,21 @@ export class PostgresStore {
         WHERE id = ${entry.turnId} AND state IN ('ready', 'sending')`;
       await addAudit(tx, id, entry.turnId, { stage: "delivery", outcome: entry.outcome,
         data: { responseId: entry.message?.id, detail: entry.data } });
+    });
+  }
+
+  async recoverCommands() {
+    await this.sql.begin(async (tx) => {
+      // The setting change can commit before the handler records its reply.
+      await tx`UPDATE command_log c SET
+        outcome = CASE WHEN e.changed THEN 'succeeded' ELSE 'no_change' END,
+        result_code = CASE WHEN e.changed THEN 'settings_changed' ELSE 'settings_unchanged' END,
+        setting_changed = e.changed, installed_after = e.action = 'install'
+        FROM channel_installation_events e
+        WHERE c.interaction_id = e.interaction_id AND c.outcome = 'received'`;
+      await tx`UPDATE command_log SET outcome = 'interrupted', result_code = 'process_restarted'
+        WHERE outcome = 'received'`;
+      await tx`UPDATE command_log SET reply_status = 'unknown' WHERE reply_status = 'pending'`;
     });
   }
 

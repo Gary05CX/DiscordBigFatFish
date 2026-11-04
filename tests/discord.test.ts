@@ -1,8 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { ChannelType, MessageFlags, MessageType, PermissionFlagsBits, PermissionsBitField,
   type ChatInputCommandInteraction, type Message } from "discord.js";
-import { commands, createInstallationHandler, createUsageHandler, installationCommands } from "../src/discord/commands.ts";
+import { commands, createCommandHandler, createInstallationHandler, createUsageHandler, installationCommands } from "../src/discord/commands.ts";
 import { messageTrigger } from "../src/discord/gateway.ts";
+import type { JournalEntry } from "../src/types.ts";
 import { botId, initialScope, userId } from "./fixtures.ts";
 
 test("install and uninstall require Manage Channels and apply state in interaction order", async () => {
@@ -10,36 +11,52 @@ test("install and uninstall require Manage Channels and apply state in interacti
   const installed = new Set<string>();
   const actions: string[] = [];
   const first = Promise.withResolvers<void>();
-  const handler = createInstallationHandler({
+  const installation = createInstallationHandler({
     async changeInstallation(_, action) {
       actions.push(action);
       if (action === "install") await first.promise;
       return { changed: true, enabled: action === "install" };
     },
   }, installed);
+  const audit: JournalEntry[] = [];
+  const handler = createCommandHandler({ append: async (entry) => { audit.push(entry); } }, installation,
+    async () => { throw new Error("unexpected usage command"); });
   const replies: string[] = [];
   const interaction = {
     channel: { type: ChannelType.GuildText, id: initialScope.channelId, guildId: initialScope.guildId, nsfw: false },
-    id: "333000000000000005",
+    guildId: initialScope.guildId,
+    channelId: initialScope.channelId,
     createdAt: new Date(initialScope.observedAt),
-    user: { id: userId },
+    user: { id: userId, displayName: "Discord 名稱" },
+    member: { nick: "伺服器暱稱" },
     memberPermissions: new PermissionsBitField(),
     appPermissions: new PermissionsBitField([
       PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory,
     ]),
     reply: async ({ content }: { content: string }) => { replies.push(content); },
-    deferReply: async () => {},
+    deferred: false,
+    async deferReply() { this.deferred = true; },
     editReply: async (content: string) => { replies.push(content); },
   };
-  const call = (input: typeof interaction, action: "install" | "uninstall") =>
-    handler(input as unknown as ChatInputCommandInteraction, action);
+  let interactionNumber = 0;
+  const call = (input: typeof interaction, commandName: "install" | "uninstall") =>
+    handler({ ...input, id: String(++interactionNumber), commandName } as unknown as ChatInputCommandInteraction);
   await call(interaction, "install");
   await call(interaction, "uninstall");
   expect(actions).toEqual([]);
   expect(replies.at(-1)).toContain("管理頻道");
+  expect(audit.slice(0, 3)).toMatchObject([
+    { kind: "command_received", invocation: {
+      interactionId: "1", guildId: initialScope.guildId, channelId: initialScope.channelId,
+      actorId: userId, userNickname: "伺服器暱稱", commandName: "install", occurredAt: initialScope.observedAt,
+    } },
+    { kind: "command_result", interactionId: "1",
+      result: { outcome: "denied", code: "missing_manage_channels", reply: replies[0] } },
+    { kind: "command_reply", interactionId: "1", status: "sent" },
+  ]);
   interaction.memberPermissions = new PermissionsBitField(PermissionFlagsBits.ManageChannels);
   const enabling = call(interaction, "install");
-  const disabling = call({ ...interaction, appPermissions: new PermissionsBitField(), id: "333000000000000006" }, "uninstall");
+  const disabling = call({ ...interaction, appPermissions: new PermissionsBitField() }, "uninstall");
   await Bun.sleep(0);
   expect(actions).toEqual(["install"]);
   first.resolve();
@@ -47,30 +64,48 @@ test("install and uninstall require Manage Channels and apply state in interacti
   expect(actions).toEqual(["install", "uninstall"]);
   expect(installed.size).toBe(0);
   expect(replies.at(-1)).toContain("已關閉");
+  expect(audit.find((entry) => entry.kind === "command_result" && entry.interactionId === "4")).toMatchObject({
+    result: { outcome: "succeeded", code: "settings_changed", installation: { changed: true, enabled: false } },
+  });
 });
 
 test("usage replies privately and estimates uncached, cached, and output token costs", async () => {
   const model = "DeepSeek-V4.1-Flash";
   expect(commands.find((command) => command.name === "usage")?.toJSON().default_member_permissions).toBe("32");
   const queries: string[] = [];
-  const handler = createUsageHandler({
+  const usage = createUsageHandler({
     async usageTotals(model) {
       queries.push(model);
       return { matched: 3, uncached: 36_000, cached: 39_723, output: 100_001 };
     },
   }, { baseUrl: "https://pass.wafer.ai/v1/", model, apiKey: "test-key" });
+  const audit: JournalEntry[] = [];
+  const handler = createCommandHandler({ append: async (entry) => { audit.push(entry); } },
+    async () => { throw new Error("unexpected installation command"); }, usage);
   const replies: string[] = [];
   const interaction = {
+    commandName: "usage",
+    guildId: initialScope.guildId,
+    channelId: initialScope.channelId,
+    createdAt: new Date(initialScope.observedAt),
+    user: { id: userId, displayName: "Discord 名稱" },
+    member: null,
     inGuild: () => true,
     memberPermissions: new PermissionsBitField(),
     reply: async ({ content, flags }: { content: string; flags: MessageFlags }) => {
       expect(flags).toBe(MessageFlags.Ephemeral);
       replies.push(content);
     },
-    deferReply: async ({ flags }: { flags: MessageFlags }) => { expect(flags).toBe(MessageFlags.Ephemeral); },
+    deferred: false,
+    async deferReply({ flags }: { flags: MessageFlags }) {
+      expect(flags).toBe(MessageFlags.Ephemeral);
+      this.deferred = true;
+    },
     editReply: async (content: string) => { replies.push(content); },
   };
-  const call = () => handler(interaction as unknown as ChatInputCommandInteraction);
+  let interactionNumber = 0;
+  const call = (input = interaction) =>
+    handler({ ...input, id: String(++interactionNumber) } as unknown as ChatInputCommandInteraction);
   await call();
   expect(queries).toEqual([]);
   expect(replies.at(-1)).toContain("管理伺服器");
@@ -83,7 +118,7 @@ test("usage replies privately and estimates uncached, cached, and output token c
       cache_read_cents_per_million: 1, cache_read_microcents_per_million: 600_000,
       output_cents_per_million: 65,
     } } },
-  ] })).mockResolvedValueOnce(new Response(null, { status: 503 }));
+  ] })).mockResolvedValue(new Response(null, { status: 503 }));
   try {
     await call();
     expect(queries).toEqual([model]);
@@ -92,6 +127,14 @@ test("usage replies privately and estimates uncached, cached, and output token c
     expect(replies.at(-1)).toBe("累積費用估算：US$0.072258988");
     await call();
     expect(replies.at(-1)).toBe("暫時無法取得適用的 Wafer 費率。");
+    expect(audit[0]).toMatchObject({ kind: "command_received", invocation: { userNickname: "Discord 名稱" } });
+    expect(audit[4]).toMatchObject({ kind: "command_result", result: {
+      outcome: "succeeded", code: "estimate_returned", reply: "累積費用估算：US$0.072258988",
+    } });
+    expect(audit[7]).toMatchObject({ kind: "command_result", result: { outcome: "failed", code: "pricing_unavailable" } });
+    await expect(call({ ...interaction, editReply: async () => { throw new Error("transport timeout"); } }))
+      .rejects.toThrow("transport timeout");
+    expect(audit.at(-1)).toEqual({ kind: "command_reply", interactionId: "4", status: "unknown" });
   } finally {
     fetcher.mockRestore();
   }

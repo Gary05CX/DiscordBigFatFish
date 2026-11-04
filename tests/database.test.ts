@@ -77,6 +77,11 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     const [logTable] = await store.sql`SELECT table_type FROM information_schema.tables
       WHERE table_schema = ${schema} AND table_name = 'turn_log'`;
     expect(logTable.table_type).toBe("BASE TABLE");
+    const [legacyCommand] = await store.sql`SELECT * FROM command_log WHERE interaction_id = ${`legacy:${legacyChannelId}`}`;
+    expect(legacyCommand).toMatchObject({ guild_id: initialScope.guildId, channel_id: legacyChannelId,
+      actor_id: userId, command_name: "install", occurred_at: new Date(initialScope.observedAt),
+      outcome: "succeeded", setting_changed: true, installed_after: true,
+      user_nickname: null, completed_at: null, reply_text: null, reply_status: null });
     expect(await store.recent(turn({ id: "777000000000000002", scope: {
       ...initialScope, channelId: legacyChannelId,
     } }))).toEqual([legacy]);
@@ -154,11 +159,23 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
 
     const entry = { kind: "incoming", channel, messageId: current.id, message: current.message,
       trigger: "mention", installedAtReceipt: true } as const;
+    const receivedCommand = (interactionId: string, commandName = "usage", channelId = "777000000000000004"):
+      JournalEntry => ({ kind: "command_received", invocation: {
+        interactionId, commandName, guildId: channel.guildId, channelId, actorId: userId,
+        userNickname: "伺服器暱稱", occurredAt,
+      } });
+    const usageId = "777000000000000005";
+    const usageResult = { kind: "command_result", interactionId: usageId, completedAt: reinstalledAt,
+      result: { outcome: "failed", code: "usage_unavailable", reply: "暫時無法查詢模型用量，請稍後再試。" },
+    } as const;
     const offline = new Journal(spool, async () => { throw new Error("database offline"); });
     await offline.initialize();
     await offline.append(entry);
+    await offline.append(receivedCommand(usageId));
+    await offline.append(usageResult);
+    await offline.append({ kind: "command_reply", interactionId: usageId, status: "sent" });
     await expect(offline.flush()).rejects.toThrow("database offline");
-    const [saved] = await readdir(spool);
+    const [saved] = (await readdir(spool)).sort();
     const body = await readFile(join(spool, saved));
     const journal = new Journal(spool, (id, event) => store.apply(id, event));
     await journal.initialize();
@@ -170,6 +187,29 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     await restarted.flush();
     await apply(entry); // Discord may replay the same event under a different journal ID.
     expect(await store.sql`SELECT id FROM audit_events WHERE turn_id = ${current.id}`).toHaveLength(1);
+    await apply(receivedCommand(usageId));
+    await apply({ ...usageResult, result: { outcome: "succeeded", code: "estimate_returned", reply: "較晚的重送" } });
+    await apply({ kind: "command_reply", interactionId: usageId, status: "unknown" });
+    const [usageCommand] = await store.sql`SELECT * FROM command_log WHERE interaction_id = ${usageId}`;
+    expect(usageCommand).toMatchObject({ guild_id: channel.guildId, channel_id: "777000000000000004",
+      actor_id: userId, user_nickname: "伺服器暱稱", command_name: "usage", occurred_at: new Date(occurredAt),
+      completed_at: new Date(reinstalledAt), outcome: "failed", result_code: "usage_unavailable",
+      reply_text: usageResult.result.reply, reply_status: "sent" });
+
+    const interruptedId = "777000000000000006";
+    const pendingReplyId = "777000000000000007";
+    await apply(receivedCommand(interruptedId));
+    await apply(receivedCommand(installId, "install", channel.channelId)); // Setting committed before a crash.
+    await apply(receivedCommand(pendingReplyId));
+    await apply({ ...usageResult, interactionId: pendingReplyId });
+    await store.recoverCommands();
+    const recoveredCommands = await store.sql`SELECT * FROM command_log
+      WHERE interaction_id IN (${installId}, ${interruptedId}, ${pendingReplyId}) ORDER BY interaction_id`;
+    expect([...recoveredCommands]).toMatchObject([
+      { interaction_id: installId, outcome: "succeeded", setting_changed: true, installed_after: true, reply_status: null },
+      { interaction_id: interruptedId, outcome: "interrupted", result_code: "process_restarted", completed_at: null },
+      { interaction_id: pendingReplyId, outcome: "failed", result_code: "usage_unavailable", reply_status: "unknown" },
+    ]);
 
     const claimed = await store.next();
     expect(claimed?.id).toBe(current.id);

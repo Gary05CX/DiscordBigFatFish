@@ -5,7 +5,7 @@ import { readImage } from "./ai/ocr.ts";
 import { createWebSearch } from "./ai/web-search.ts";
 import { ConfigError, loadConfig } from "./config.ts";
 import { PostgresStore } from "./db/store.ts";
-import { createInstallationHandler, createUsageHandler } from "./discord/commands.ts";
+import { createCommandHandler, createInstallationHandler, createUsageHandler } from "./discord/commands.ts";
 import { ConversationContext } from "./discord/context.ts";
 import { DiscordGateway, humanTextMessage, messageTrigger, observeChannel, snapshot } from "./discord/gateway.ts";
 import { ChatWorker } from "./discord/worker.ts";
@@ -40,9 +40,10 @@ async function start() {
   await journal.initialize();
   await journal.flush();
   await store.recoverProcessing();
+  await store.recoverCommands();
   const installed = await store.installed();
-  const handleInstallation = createInstallationHandler(store, installed, config.privacyPolicyUrl);
-  const handleUsage = createUsageHandler(store, config.llm);
+  const handleCommand = createCommandHandler(journal,
+    createInstallationHandler(store, installed, config.privacyPolicyUrl), createUsageHandler(store, config.llm));
   const model = createLanguageModel(config.llm);
   let accepting = true;
   let stopping = false;
@@ -119,12 +120,7 @@ async function start() {
   });
   client.on(Events.InteractionCreate, (interaction) => {
     if (!accepting || !interaction.isChatInputCommand()) return;
-    const action = interaction.commandName;
-    if (action === "install" || action === "uninstall") {
-      track(handleInstallation(interaction, action), "installation_command_failed");
-    } else if (action === "usage") {
-      track(handleUsage(interaction), "usage_command_failed");
-    }
+    track(handleCommand(interaction), "command_failed");
   });
   client.on(Events.Error, (error) => report("discord_error", error));
 
