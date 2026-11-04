@@ -1,6 +1,6 @@
 import { ModelError, type Embedder, type RecordAudit } from "../ai/model.ts";
 import { eligibleImage, readImage } from "../ai/ocr.ts";
-import { withoutBotMention } from "../ai/presentation.ts";
+import { hasRepeatedClosingMarkers, withoutBotMention } from "../ai/presentation.ts";
 import type { PostgresStore } from "../db/store.ts";
 import type { ChatMessage, Turn } from "../types.ts";
 import type { DiscordGateway } from "./gateway.ts";
@@ -10,6 +10,10 @@ export type ContextStore = Pick<PostgresStore,
 
 function newestFirst(a: ChatMessage, b: ChatMessage) {
   return b.id.length - a.id.length || b.id.localeCompare(a.id);
+}
+
+function usableHistory(message: ChatMessage) {
+  return message.role !== "assistant" || !hasRepeatedClosingMarkers(message.text);
 }
 
 function textForMemory(message: ChatMessage, botId: string) {
@@ -68,7 +72,7 @@ export class ConversationContext {
   }
 
   async build(turn: Turn, audit: RecordAudit) {
-    const stored = await this.store.recent(turn);
+    const stored = (await this.store.recent(turn)).filter(usableHistory);
     let recent = stored;
     if (stored.length < 20) {
       await audit({ stage: "discord_history", outcome: "started" });
@@ -79,7 +83,7 @@ export class ConversationContext {
         await audit({ stage: "discord_history", outcome: "failed" });
       }
       if (fetched) {
-        const candidates = fetched.filter((message) => newestFirst(turn.message, message) < 0 &&
+        const candidates = fetched.filter((message) => usableHistory(message) && newestFirst(turn.message, message) < 0 &&
           (!turn.scope.historyAfter || message.createdAt >= turn.scope.historyAfter));
         recent = [...new Map([...candidates, ...stored].map((message) => [message.id, message])).values()]
           .sort(newestFirst).slice(0, 20);
@@ -119,10 +123,10 @@ export class ConversationContext {
       const batch = [{ id: input.id, text: query }, ...recentTexts.filter(({ id }) => missing.has(id))];
       const vectors = await embedder.encode(batch.map(({ text }) => text), audit);
       await this.store.saveVectors(embedder.key, batch.map(({ id }, index) => ({ id, vector: vectors[index] })));
-      const result = await this.store.search(
+      const result = (await this.store.search(
         turn, embedder.key, vectors[0], recent.at(-1)?.id ?? input.id,
         batch.map(({ id }) => id),
-      );
+      )).filter(usableHistory);
       await audit({ stage: "memory", outcome: "received", data: { messageIds: result.map(({ id }) => id) } });
       return result;
     } catch (error) {

@@ -32,6 +32,8 @@ const context = {
   history: [contextMessage(message("555000000000000001", "剛才有人提到東京下雨。"), botId)],
 };
 const ignore = async () => {};
+const malformedReply = "`````go\n有事就說吧，我在。" + "}````".repeat(90) + "}";
+
 function mockFetch(implementation: (...args: Parameters<typeof fetch>) => Promise<Response>) {
   return spyOn(globalThis, "fetch").mockImplementation(Object.assign(implementation, {
     preconnect: globalThis.fetch.preconnect,
@@ -68,6 +70,17 @@ test("automatic replies may skip, while both explicit triggers bypass the decisi
   expect(calls[1].prompt[0].content).toContain(prompts.general);
   expect(calls[1].prompt[0].content).toContain("香港粵語");
   expect(events).toContainEqual({ stage: "decision", outcome: "skip", data: { reason: "旁人對話" } });
+});
+
+test("runaway closing markers invalidate a reply without blocking a valid Go code block", async () => {
+  const { model } = scripted({ answer: { final_text: malformedReply } });
+  const events: Audit[] = [];
+  await expect(new Conversation(model, prompts).run(
+    turn(), context, async (event) => { events.push(event); }, ignore,
+  )).rejects.toThrow("invalid_public_reply");
+  expect(events.some(({ stage }) => stage === "candidate")).toBe(false);
+  const code = "```go\nfunc greet() {\n  println(\"Hi\")\n}\n```";
+  expect(publicReply(code)).toBe(code);
 });
 
 test("age-restricted input and sanitized output must each pass review", async () => {
@@ -215,6 +228,30 @@ test("context keeps same-epoch earlier messages and degrades on OCR and embeddin
   expect(result.current.imageText).toBeUndefined();
   expect(events).toContainEqual({ stage: "memory", outcome: "degraded" });
   expect(events).toContainEqual({ stage: "ocr", outcome: "failed", data: { attachmentId: image.id } });
+});
+
+test("corrupted bot messages are excluded from recent context and retrieved memory", async () => {
+  const broken = { ...message("555000000000000001", malformedReply), role: "assistant" as const };
+  const olderBroken = { ...broken, id: "555000000000000000" };
+  const report = message("555000000000000002", malformedReply);
+  const saved: string[] = [];
+  const store: ContextStore = {
+    recent: async () => [broken],
+    saveContext: async (_, items) => { saved.push(...items.map(({ id }) => id)); },
+    saveOcr: async () => {},
+    missingVectors: async (_, ids) => ids,
+    saveVectors: async () => {},
+    search: async () => [olderBroken],
+  };
+  const ctx = new ConversationContext(store, { botId, history: async () => [broken] },
+    { key: "test", encode: async (texts) => {
+      expect(texts).toHaveLength(1);
+      return [[1, 2]];
+    } }, undefined);
+  const result = await ctx.build(turn({ message: report }), ignore);
+  expect(result.current.text).toBe(malformedReply);
+  expect(result.history).toEqual([]);
+  expect(saved).toEqual([]);
 });
 
 test("OCR decodes the image locally and passes PNG bytes to the Tesseract CLI", async () => {

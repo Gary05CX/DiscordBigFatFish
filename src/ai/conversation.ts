@@ -75,6 +75,7 @@ export class Conversation {
       languagePrompt(context.current.text || context.current.imageText || ""),
       turn.scope.adult ? "" : "這是一般頻道。回覆必須適合未成年讀者，避免露骨色情或性角色扮演。",
       '以 JSON 欄位 "final_text" 提供單則回覆正文，請勿輸出思考、來源、引用、網址或調試資訊。',
+      "聊天正文直接輸出文字。需要展示程式碼時才使用成對的 Markdown 程式碼圍欄。",
       "如果無法查證最新資訊，請直接說明不確定。只能根據實際取得的搜尋結果聲稱有搜尋。",
       context.current.attachmentCount && !context.current.imageText
         ? "這輪沒有可用的圖片辨識文字。若使用者詢問圖片，只能請他描述畫面或貼上文字。" : "",

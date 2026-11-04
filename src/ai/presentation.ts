@@ -15,7 +15,13 @@ export function languagePrompt(text: string): string {
   return "用臺灣繁體中文和自然的國語書面語回答，採用臺灣常用詞彙。";
 }
 
+export function hasRepeatedClosingMarkers(text: string): boolean {
+  // Look for a runaway closing sequence at the end, including replies previously truncated with an ellipsis.
+  return /(?:[}\]]\s*`{3,}\s*){4}[}\]`\s…]*$/u.test(text);
+}
+
 export function publicReply(text: string): string | undefined {
+  if (hasRepeatedClosingMarkers(text)) return undefined;
   const visible = text
     .replace(/&lt;(\/?(?:think|thinking|reasoning|analysis)\b.*?)&gt;/gi, "<$1>")
     .replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
