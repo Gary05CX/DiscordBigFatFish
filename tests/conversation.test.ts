@@ -100,11 +100,18 @@ test("age-restricted input and sanitized output must each pass review", async ()
   expect(blocked.calls.map(({ stage }) => stage)).toEqual(["filter_input"]);
 
   const output = scripted({
-    filter_input: { verdict: "allow" }, answer: { final_text: "候選回覆 [1]" },
-    filter_output: { verdict: "reject" },
+    filter_input: { verdict: "allow", reason: "輸入符合審查條件" }, answer: { final_text: "候選回覆 [1]" },
+    filter_output: { verdict: "reject", reason: "候選回覆符合兒少性化判準" },
   });
-  expect(await new Conversation(output.model, prompts).run(adult, context, ignore, ignore))
+  const review: Audit[] = [];
+  expect(await new Conversation(output.model, prompts).run(adult, context, async (event) => {
+    review.push(event);
+  }, ignore))
     .toEqual({ outcome: "refused", reply: prompts.refusal });
+  expect(review).toContainEqual({ stage: "filter_output", outcome: "reject",
+    data: { reason: "候選回覆符合兒少性化判準" } });
+  expect(review).toContainEqual({ stage: "filter_input", outcome: "allow",
+    data: { reason: "輸入符合審查條件" } });
   expect(output.calls.map(({ stage }) => stage)).toEqual(["filter_input", "answer", "filter_output"]);
   expect(output.calls[0].prompt[0].content).toContain(prompts.filter);
   expect(output.calls[1].prompt[0].content).toContain(prompts.adult);
@@ -142,6 +149,21 @@ test("search sends only approved queries and degrades when the server is unavail
     throw new Error("query should not run");
   }).run(turn(), context, async (event) => { events.push(event); }, ignore);
   expect(events.at(-2)).toEqual({ stage: "web_search", outcome: "blocked" });
+
+  const available = scripted({
+    draft: { search_query: "臺灣高鐵時刻表" },
+    search_gate: { public: true },
+    answer: { final_text: "查到時刻表了。[2]", source_indices: [2, 2, 3] },
+  });
+  const evidence = [
+    { title: "網站一", url: "https://example.com/one", snippet: "第一個摘要" },
+    { title: "網站二", url: "https://example.com/two", snippet: "第二個摘要" },
+  ];
+  expect(await new Conversation(available.model, prompts, async () => evidence).run(
+    turn(), context, async (event) => { events.push(event); }, ignore,
+  )).toEqual({ outcome: "answered", reply: "查到時刻表了。" });
+  expect(events).toContainEqual({ stage: "web_search", outcome: "received", data: { sources: evidence } });
+  expect(events).toContainEqual({ stage: "answer_sources", outcome: "reported", data: { usedIndices: [2] } });
 });
 
 test("provider outputs remain in audit, and effort is sent only to the chat API", async () => {

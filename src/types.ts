@@ -63,6 +63,7 @@ export type JournalEntry =
       messageId: string;
       message?: ChatMessage;
       trigger?: Trigger;
+      installedAtReceipt?: boolean;
       referenceLookupFailed?: boolean;
     }
   | { kind: "audit"; turnId: string; event: Audit }

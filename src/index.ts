@@ -107,6 +107,7 @@ async function start() {
       const { trigger, referenceLookupFailed } = await messageTrigger(message, botId, enabled);
       await journal.append({
         kind: "incoming", channel, messageId: message.id, trigger, referenceLookupFailed,
+        installedAtReceipt: enabled,
         message: trigger ? snapshot(message, "user") : undefined,
       });
     })(), "message_intake_failed");

@@ -1,17 +1,24 @@
 import postgres from "postgres";
 import { latestMigration } from "./migrate.ts";
-import { temporaryError, thinkingText, type Audit, type ChannelObservation, type ChannelScope, type ChatMessage, type JournalEntry, type Turn } from "../types.ts";
+import { temporaryError, thinkingText, type Attachment, type Audit, type ChannelObservation, type ChannelScope, type ChatMessage, type JournalEntry, type Turn } from "../types.ts";
 
 export type InstallationAction = "install" | "uninstall";
 
 type Sql = postgres.Sql | postgres.TransactionSql;
-type Json = Parameters<postgres.Sql["json"]>[0];
 type ScopeRow = {
   guild_id: string; channel_id: string; adult: boolean; epoch: number;
   observed_at: Date; history_after: Date | null;
 };
-type TurnRow = ScopeRow & {
-  id: string; trigger: Turn["trigger"]; state: Turn["state"]; snapshot: ChatMessage;
+type MessageRow = {
+  id: string; author_id: string; author_name: string; role: ChatMessage["role"];
+  content: string; created_at: Date; reference_id: string | null; ocr: string | null;
+};
+type AttachmentRow = {
+  message_id: string; id: string; filename: string; url: string; content_type: string | null;
+  bytes: string; width: number | null; height: number | null;
+};
+type TurnRow = ScopeRow & MessageRow & {
+  trigger: Turn["trigger"]; state: Turn["state"];
   reply: string | null; send_started_at: Date | null; send_attempts: number;
   thinking_id: string | null; thinking_started_at: Date | null;
 };
@@ -23,9 +30,32 @@ function scope(row: ScopeRow): ChannelScope {
   };
 }
 
-function turn(row: TurnRow): Turn {
+async function readMessages(sql: Sql, rows: MessageRow[]): Promise<ChatMessage[]> {
+  if (!rows.length) return [];
+  const attachments = await sql<AttachmentRow[]>`
+    SELECT * FROM message_attachments WHERE message_id = ANY(${rows.map(({ id }) => id)}::text[])
+    ORDER BY message_id, position`;
+  const byMessage = new Map<string, Attachment[]>();
+  for (const attachment of attachments) {
+    const images = byMessage.get(attachment.message_id) ?? [];
+    images.push({
+      id: attachment.id, filename: attachment.filename, url: attachment.url,
+      contentType: attachment.content_type, bytes: Number(attachment.bytes),
+      width: attachment.width, height: attachment.height,
+    });
+    byMessage.set(attachment.message_id, images);
+  }
+  return rows.map((row) => ({
+    id: row.id, authorId: row.author_id, author: row.author_name, role: row.role,
+    text: row.content, createdAt: row.created_at.toISOString(), referenceId: row.reference_id,
+    attachments: byMessage.get(row.id) ?? [],
+    ...(row.ocr !== null && { ocr: row.ocr }),
+  }));
+}
+
+function turn(row: TurnRow, message: ChatMessage): Turn {
   return {
-    id: row.id, scope: scope(row), message: row.snapshot, trigger: row.trigger,
+    id: row.id, scope: scope(row), message, trigger: row.trigger,
     state: row.state, reply: row.reply, sendStartedAt: row.send_started_at?.toISOString() ?? null,
     thinkingId: row.thinking_id, thinkingStartedAt: row.thinking_started_at?.toISOString() ?? null,
     sendAttempts: row.send_attempts,
@@ -50,18 +80,30 @@ async function observe(sql: Sql, channel: ChannelObservation, boundary = channel
 }
 
 async function addMessage(sql: Sql, channel: ChannelScope, message: ChatMessage) {
-  await sql`
-    INSERT INTO messages (id, channel_id, epoch, author_id, snapshot)
-    VALUES (${message.id}, ${channel.channelId}, ${channel.epoch},
-            ${message.authorId}, ${sql.json(message as unknown as Json)})
-    ON CONFLICT (id) DO NOTHING
+  const inserted = await sql`
+    INSERT INTO messages (id, channel_id, epoch, author_id, author_name, role, content, created_at, reference_id, ocr)
+    VALUES (${message.id}, ${channel.channelId}, ${channel.epoch}, ${message.authorId}, ${message.author},
+      ${message.role}, ${message.text}, ${message.createdAt}, ${message.referenceId}, ${message.ocr ?? null})
+    ON CONFLICT (id) DO NOTHING RETURNING id
   `;
+  if (!inserted.length || !message.attachments.length) return;
+  const attachments = message.attachments.map((attachment, index) => ({
+    message_id: message.id, position: index + 1, id: attachment.id, filename: attachment.filename,
+    url: attachment.url, content_type: attachment.contentType, bytes: attachment.bytes,
+    width: attachment.width, height: attachment.height,
+  }));
+  await sql`INSERT INTO message_attachments ${sql(attachments)}`;
 }
 
 async function addAudit(sql: Sql, id: string, turnId: string, event: Audit) {
-  await sql`INSERT INTO audit_events (id, turn_id, stage, outcome, data)
-    VALUES (${id}, ${turnId}, ${event.stage}, ${event.outcome},
-      ${sql.json((event.data ?? {}) as Json)})`;
+  await sql`INSERT INTO audit_events (id, turn_id, stage, outcome)
+    VALUES (${id}, ${turnId}, ${event.stage}, ${event.outcome})`;
+  if (event.data != null) {
+    await sql`SELECT write_audit_fields(${id}, ${event.stage}, ${JSON.stringify(event.data)}::text::jsonb)`;
+  }
+  if (event.stage === "trigger" || event.stage === "turn" || event.stage === "delivery") {
+    await sql`SELECT refresh_turn_log(${turnId})`;
+  }
 }
 
 export class PostgresStore {
@@ -86,13 +128,22 @@ export class PostgresStore {
       matched: number; uncached: number; cached: number; output: number;
     }[]>`
       WITH responses AS (
-        SELECT stage <> 'embedding' AND lower(data->>'model') = lower(${model}) AS same_model,
-          data #>> '{usage,prompt_tokens}' AS input,
-          COALESCE(data #>> '{usage,prompt_tokens_details,cached_tokens}', '0') AS cached,
-          data #>> '{usage,completion_tokens}' AS output
-        FROM audit_events
-        WHERE outcome = 'received'
-          AND stage IN ('decide', 'filter_input', 'filter_output', 'draft', 'search_gate', 'answer', 'embedding')
+        SELECT lower(fields.model) = lower(${model}) AS same_model,
+          fields.input, COALESCE(fields.cached, '0') AS cached, fields.output
+        FROM audit_events e
+        CROSS JOIN LATERAL (
+          SELECT
+            max(text_value) FILTER (WHERE path = ARRAY['model']) AS model,
+            max(coalesce(number_value::text, text_value))
+              FILTER (WHERE path = ARRAY['usage', 'prompt_tokens']) AS input,
+            max(coalesce(number_value::text, text_value, nullif(value_type, 'null')))
+              FILTER (WHERE path = ARRAY['usage', 'prompt_tokens_details', 'cached_tokens']) AS cached,
+            max(coalesce(number_value::text, text_value))
+              FILTER (WHERE path = ARRAY['usage', 'completion_tokens']) AS output
+          FROM audit_event_fields WHERE event_id = e.id
+        ) fields
+        WHERE e.outcome = 'received'
+          AND e.stage IN ('decide', 'filter_input', 'filter_output', 'draft', 'search_gate', 'answer')
       ), tokens AS (
         SELECT same_model,
           CASE WHEN input ~ '^[0-9]{1,18}$' THEN input::bigint END AS input,
@@ -163,9 +214,10 @@ export class PostgresStore {
           await addMessage(tx, stale ? { ...channel, epoch: -1 } : channel, entry.message);
         }
         const rows = await tx`
-          INSERT INTO turns (id, channel_id, epoch, adult, trigger, state)
+          INSERT INTO turns (id, channel_id, epoch, adult, trigger, state, installed_at_receipt)
           VALUES (${entry.messageId}, ${channel.channelId}, ${channel.epoch},
-                  ${channel.adult}, ${entry.trigger ?? null}, ${eligible ? "queued" : "skipped"})
+                  ${channel.adult}, ${entry.trigger ?? null}, ${eligible ? "queued" : "skipped"},
+                  ${entry.installedAtReceipt ?? (entry.trigger === "installed" ? true : null)})
           ON CONFLICT DO NOTHING RETURNING id
         `;
         if (!rows.length) return;
@@ -242,10 +294,14 @@ export class PostgresStore {
         await addAudit(tx, crypto.randomUUID(), pending.id, { stage: "turn", outcome: "started" });
       }
       const [row] = await tx<TurnRow[]>`
-        SELECT t.*, c.guild_id, c.observed_at, c.history_after, m.snapshot
+        SELECT m.id, m.author_id, m.author_name, m.role, m.content, m.created_at, m.reference_id, m.ocr,
+          t.channel_id, t.epoch, t.adult, t.trigger, t.state, t.reply,
+          t.send_started_at, t.send_attempts, t.thinking_id, t.thinking_started_at,
+          c.guild_id, c.observed_at, c.history_after
         FROM turns t JOIN channels c ON c.id = t.channel_id
         JOIN messages m ON m.id = t.id WHERE t.id = ${pending.id}`;
-      return turn(row);
+      const [message] = await readMessages(tx, [row]);
+      return turn(row, message);
     });
   }
 
@@ -260,18 +316,22 @@ export class PostgresStore {
 
   async startSending(id: string) {
     const [row] = await this.sql<{ send_started_at: Date; send_attempts: number }[]>`
-      UPDATE turns SET state = 'sending', send_started_at = COALESCE(send_started_at, now()),
-        send_attempts = send_attempts + 1 WHERE id = ${id} AND state IN ('ready', 'sending')
-      RETURNING send_started_at, send_attempts`;
+      WITH pending AS (
+        UPDATE turns SET state = 'sending', send_started_at = COALESCE(send_started_at, now()),
+          send_attempts = send_attempts + 1 WHERE id = ${id} AND state IN ('ready', 'sending')
+        RETURNING id, send_started_at, send_attempts
+      )
+      UPDATE turn_log SET state = 'sending' FROM pending WHERE message_id = pending.id
+      RETURNING pending.send_started_at, pending.send_attempts`;
     return { startedAt: row.send_started_at.toISOString(), attempts: row.send_attempts };
   }
 
   async recent(current: Turn): Promise<ChatMessage[]> {
-    const rows = await this.sql<{ snapshot: ChatMessage }[]>`
-      SELECT snapshot FROM messages WHERE channel_id = ${current.scope.channelId}
+    const rows = await this.sql<MessageRow[]>`
+      SELECT * FROM messages WHERE channel_id = ${current.scope.channelId}
         AND epoch = ${current.scope.epoch} AND id::numeric < ${current.id}::numeric
       ORDER BY id::numeric DESC LIMIT 20`;
-    return rows.map((row) => row.snapshot);
+    return readMessages(this.sql, rows);
   }
 
   async saveContext(current: Turn, messages: ChatMessage[]) {
@@ -281,8 +341,7 @@ export class PostgresStore {
   }
 
   async saveOcr(id: string, text: string) {
-    await this.sql`UPDATE messages SET snapshot = snapshot || jsonb_build_object('ocr', ${text}::text)
-      WHERE id = ${id}`;
+    await this.sql`UPDATE messages SET ocr = ${text} WHERE id = ${id}`;
   }
 
   async missingVectors(key: string, ids: string[]) {
@@ -303,16 +362,17 @@ export class PostgresStore {
   }
 
   async search(current: Turn, key: string, query: number[], olderThan: string, excluded: string[]) {
-    const rows = await this.sql<{ snapshot: ChatMessage }[]>`
+    const rows = await this.sql<MessageRow[]>`
       WITH candidates AS MATERIALIZED (
-        SELECT m.snapshot, e.embedding, m.id FROM message_embeddings e JOIN messages m ON m.id = e.message_id
+        SELECT m.*, e.embedding FROM message_embeddings e JOIN messages m ON m.id = e.message_id
         WHERE m.channel_id = ${current.scope.channelId} AND m.epoch = ${current.scope.epoch}
           AND m.id::numeric < ${olderThan}::numeric AND NOT (m.id = ANY(${excluded}::text[]))
           AND e.model_key = ${key} AND vector_dims(e.embedding) = ${query.length}
       )
-      SELECT snapshot FROM candidates ORDER BY embedding <=> ${JSON.stringify(query)}::vector,
+      SELECT id, author_id, author_name, role, content, created_at, reference_id, ocr
+      FROM candidates ORDER BY embedding <=> ${JSON.stringify(query)}::vector,
         id::numeric DESC LIMIT 5`;
-    return rows.map((row) => row.snapshot);
+    return readMessages(this.sql, rows);
   }
 
   close() { return this.sql.end({ timeout: 5 }); }

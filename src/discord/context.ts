@@ -100,12 +100,13 @@ export class ConversationContext {
       if (message.id === input.referenceId) recent[index] = await this.recognize(message, audit);
     }
     const older = await this.retrieve(turn, input, recent, audit);
-    const history = [...recent, ...older].sort(newestFirst).reverse();
+    const history = [...recent, ...older].sort(newestFirst).reverse()
+      .map((message) => contextMessage(message, this.discord.botId));
     await audit({ stage: "context", outcome: "assembled",
-      data: { recentIds: recent.map((message) => message.id), memoryIds: older.map((message) => message.id) } });
+      data: { recentIds: recent.map((message) => message.id), memoryIds: older.map((message) => message.id), history } });
     return {
       current: contextMessage(input, this.discord.botId, true),
-      history: history.map((message) => contextMessage(message, this.discord.botId)),
+      history,
     };
   }
 

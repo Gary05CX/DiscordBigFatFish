@@ -112,15 +112,40 @@ sudo journalctl -u discordbigfatfish -n 50 --no-pager
 
 `/usage` 會加總資料庫中與目前 `LLM_MODEL` 相符的用量，涵蓋重啟前仍留存的紀錄。`LLM_BASE_URL=https://pass.wafer.ai/v1` 時，指令透過 Wafer 模型目錄讀取現行費率，依一般輸入、快取輸入和輸出 token 分別估算美元費用。其他模型、embedding、未留下用量的請求及已清除的紀錄都不納入估算。歷史紀錄只有模型 ID，同名模型若曾透過其他供應商使用，也會套用現行 Wafer 費率。 [Wafer 模型目錄](https://docs.wafer.ai/serverless/models#pricing) · [Wafer 計費文件](https://docs.wafer.ai/serverless/usage#how-requests-are-billed)
 
-用使用者原訊息的 Discord ID 查詢一輪處理狀態。明細包含使用者內容及模型回傳的推理欄位，應由授權管理員在受控環境內查閱。
+`turn_log` 是一張實體橫表，每則收到的訊息一列。用伺服器、頻道和收訊時的安裝狀態篩選，包含明確提及或回覆 Bot 的訊息。收訊時建立紀錄，處理結束或中斷時彙整前文、用量、來源和工具，送達後寫入送達結果。
 
 ```sql
-SELECT id, trigger, state, response_id
-FROM turns WHERE id = '<MESSAGE_ID>';
-
-SELECT created_at, stage, outcome, data
-FROM audit_events WHERE turn_id = '<MESSAGE_ID>' ORDER BY sequence;
+SELECT *
+FROM turn_log
+WHERE guild_id = '<SERVER_ID>' AND channel_id = '<CHANNEL_ID>'
+  AND installed_at_receipt IS TRUE
+ORDER BY logged_at DESC
+LIMIT 50;
 ```
+
+| 資料 | 欄位 |
+| --- | --- |
+| 收訊時間與身分 | `message_created_at`、`logged_at`、`guild_id`、`channel_id`、`author_id`、`user_nickname`、`message_id`。有伺服器暱稱時使用暱稱，否則使用 Discord 顯示名稱 |
+| 輸入與前文 | `input_text`、`context_text`、`context_message_ids`。前文依模型收到的順序呈現，包含該輪提供的 OCR 文字 |
+| 決策與審查 | `reply_accepted`、`reply_reason`、`processing_outcome`，以及 `input_review_*`、`output_review_*`。略過與審查拒絕分開，未定案或執行失敗時 `reply_accepted` 為 `NULL` |
+| Token | `llm_input_tokens`、`llm_cached_input_tokens`、`llm_uncached_input_tokens`、`llm_output_tokens`、`llm_reasoning_tokens`、`llm_total_tokens`，另有決策、審查、搜尋判斷、生成和 embedding 的欄位 |
+| 回覆 | `prepared_reply`、`delivered_reply`、`delivery_outcome`、`delivery_reason`。拒絕文案也可能成功送出 |
+| 推理、來源與工具 | `generation_reasoning`、`search_source_urls`、`search_source_titles`、`search_source_snippets`、`model_reported_source_urls`，以及 `tool_names`、`tool_arguments`、`tool_outcomes`、`tool_started_at` |
+
+Token 欄位加總供應商提供的數值，缺少整個指標時保留 `NULL`。供應商省略總量時，若能從已回傳的用量算出，會補上總量。推理 token 是輸出 token 的子集。來源與工具的各組陣列各自按相同順序排列。工具欄涵蓋實際啟動的網路搜尋、OCR、Discord 前文擷取、記憶檢索流程和 embedding。來源另標出模型自行回報採用的網址。推理只取供應商回傳的文字，Discord 只送出公開回覆。這張表及下列明細應由授權管理員在受控環境內查閱。
+
+```sql
+SELECT sequence, created_at, stage, outcome
+FROM audit_events WHERE turn_id = '<MESSAGE_ID>' ORDER BY sequence;
+
+SELECT stage, reasoning
+FROM audit_model_reasoning WHERE turn_id = '<MESSAGE_ID>' ORDER BY sequence, path;
+
+SELECT source_index, title, url, snippet, model_reported_used
+FROM audit_search_sources WHERE turn_id = '<MESSAGE_ID>' ORDER BY sequence, source_index;
+```
+
+更新前依上節流程停止 Bot 並備份資料庫，再執行 `bun run db:migrate`。腳本按版本執行第 004 號和第 005 號遷移，把舊的訊息快照與稽核負載拆成有型別的欄位，並用原始模型請求和稽核紀錄回填 `turn_log`。舊紀錄缺少的欄位可保留 `NULL`。舊審查拒絕若只有判定，會顯示通用拒絕代碼。版本已套用時，重跑腳本會跳過該版本。
 
 頻道指令稽核記錄每次有效的 `/install` 與 `/uninstall`。`changed` 標示這次是否改變狀態，`occurred_at` 來自 Discord 互動時間。遷移也會將原先仍啟用的頻道補記為 `legacy:` 開頭的安裝事件。
 
@@ -150,4 +175,4 @@ DELETE FROM channels WHERE id = '<CHANNEL_ID>';
 COMMIT;
 ```
 
-刪除輪次會連帶移除前文快照、模型輸出和搜尋來源。刪除訊息會連帶移除向量。依同一刪除請求處理已發到 Discord 的回覆及加密備份，並記下備份還原時必須重套的刪除。確認待刪歷史訊息已在 Discord 上刪除，或維持 Bot 對該頻道的讀取停用，避免按需讀取時重新匯入。更新或停用第三方受託服務時，依隱私政策處理其留存資料。
+刪除輪次會連帶移除 `turn_log`、前文快照、模型輸出和搜尋來源。刪除訊息會連帶移除向量。依同一刪除請求處理已發到 Discord 的回覆及加密備份，並記下備份還原時必須重套的刪除。確認待刪歷史訊息已在 Discord 上刪除，或維持 Bot 對該頻道的讀取停用，避免按需讀取時重新匯入。更新或停用第三方受託服務時，依隱私政策處理其留存資料。
