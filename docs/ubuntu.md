@@ -1,0 +1,151 @@
+# Ubuntu 24.04 LTS 部署
+
+以單一 systemd 服務部署。Bot 透過 Discord Gateway 與 REST 對外連線。PostgreSQL 和 SearXNG 在同一台主機部署時，將兩者綁在本機。將資料庫目錄、Bot 的 StateDirectory 及備份放在有靜態加密的儲存空間，例如 LUKS 或雲端加密磁碟。
+
+## 1. 準備套件與 PostgreSQL
+
+安裝 Bun 1.3.3 或更新的相容版本到 `/usr/local/bin/bun`。安裝 PostgreSQL 16、pgvector 與 OCR 套件。apt 套件來源需包含 Universe。 [Bun 安裝文件](https://bun.sh/docs/installation) · [Ubuntu pgvector 套件](https://packages.ubuntu.com/noble/postgresql-16-pgvector)
+
+```sh
+sudo apt update
+sudo apt install postgresql-16 postgresql-16-pgvector \
+  tesseract-ocr tesseract-ocr-chi-tra tesseract-ocr-chi-sim tesseract-ocr-eng
+sudo systemctl enable --now postgresql
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d postgres
+```
+
+```sql
+CREATE ROLE fatfish LOGIN;
+\password fatfish
+CREATE DATABASE discordbigfatfish OWNER fatfish;
+\connect discordbigfatfish
+CREATE EXTENSION IF NOT EXISTS vector;
+\quit
+```
+
+驗證資料庫與 OCR 套件。
+
+```sh
+psql -X -h 127.0.0.1 -U fatfish -d discordbigfatfish -W -c "SELECT '[1,0]'::vector;"
+tesseract --list-langs
+```
+
+## 2. 設定 Discord 與模型
+
+1. 在 Discord Developer Portal 建立 Bot，開啟 **Message Content Intent**。先用測試伺服器安裝。邀請時使用 `bot` 與 `applications.commands` scopes，授予 View Channel、Read Message History 和 Send Messages。 [Discord Gateway](https://docs.discord.com/developers/events/gateway#message-content-intent)
+2. 公開使用前，在 Developer Portal 填寫隱私政策並提供資料查詢、修改、刪除與違規通報入口。向成員說明頻道記憶會使用其他人的訊息、資料會保存至業務用途結束或提出清理請求，以及有哪些受託服務會收到資料。使用 NSFW 人設前，依 Discord 的年齡限制要求配置應用程式與測試頻道。 [Discord 開發者條款](https://support-dev.discord.com/hc/en-us/articles/8562894815383-Discord-Developer-Terms-of-Service) · [Discord 開發者政策](https://support-dev.discord.com/hc/en-us/articles/8563934450327-Discord-Developer-Policy)
+3. LLM 選擇支援 OpenAI 相容 `chat/completions` 和 JSON object mode 的模型。設定 `LLM_EFFORT` 時，供應商還須接受 `reasoning_effort`。Embedding 可選用相容 `embeddings` 的獨立本機或受託服務。兩者使用不同的 `BASE_URL`、`API_KEY`、`MODEL`、`EFFORT` 設定。沒有要求金鑰的本機 API 可將金鑰留空。使用受託服務時，選擇符合隱私政策且不會把 Discord 訊息用於訓練的服務。
+
+## 3. 自架 SearXNG（選用）
+
+裝好 Docker 後，依 SearXNG 的容器文件啟動本機服務並開啟 JSON。這個 Bot 使用搜尋結果摘要，搜尋引擎以免金鑰的公開來源為主。 [SearXNG 容器安裝](https://docs.searxng.org/admin/installation-docker.html) · [Hermes Agent 搜尋架構](https://hermes-agent.nousresearch.com/docs/user-guide/features/web-search)
+
+```sh
+sudo install -d -m 0755 /etc/discordbigfatfish-searxng
+search_secret="$(openssl rand -hex 32)"
+sudo tee /etc/discordbigfatfish-searxng/settings.yml >/dev/null <<EOF_SEARCH
+use_default_settings: true
+server:
+  secret_key: "$search_secret"
+  limiter: false
+search:
+  formats: [html, json]
+EOF_SEARCH
+unset search_secret
+sudo docker run -d --name fatfish-searxng --restart unless-stopped \
+  -p 127.0.0.1:8888:8080 \
+  -v /etc/discordbigfatfish-searxng:/etc/searxng \
+  -v fatfish-searxng-cache:/var/cache/searxng \
+  docker.io/searxng/searxng:latest
+curl -fsS --get 'http://127.0.0.1:8888/search' --data-urlencode 'q=Ubuntu' --data 'format=json'
+```
+
+Bot 環境設定填入 `SEARXNG_URL=http://127.0.0.1:8888`。留空時仍可聊天。上游搜尋引擎可能限流，Bot 會記錄空結果與服務失敗。
+
+## 4. 啟動服務
+
+將專案 release 放進 `/opt/discordbigfatfish/releases/RELEASE_ID`，保留三份 Markdown 提示詞。專用帳號只需讀取 release 和相依套件。
+
+```sh
+getent passwd fatfish >/dev/null || \
+  sudo useradd --system --user-group --home-dir /var/lib/discordbigfatfish --shell /usr/sbin/nologin fatfish
+sudo install -d -m 0700 /etc/discordbigfatfish
+release=/opt/discordbigfatfish/releases/RELEASE_ID
+cd "$release"
+/usr/local/bin/bun install --frozen-lockfile --ignore-scripts
+/usr/local/bin/bun run check
+
+sudo test -e /etc/discordbigfatfish/bot.env || \
+  sudo install -o root -g root -m 0600 .env.example /etc/discordbigfatfish/bot.env
+sudoedit /etc/discordbigfatfish/bot.env
+```
+
+填寫 `DISCORD_TOKEN`、`DISCORD_TEST_GUILD_ID`、`DATABASE_URL`、模型設定及 `PRIVACY_POLICY_URL`。對 `DATABASE_URL` 內的密碼保留 URI 百分比編碼。單機之外的模型與 PostgreSQL 連線應使用 TLS。
+
+```sh
+run_release() {
+  sudo systemd-run --quiet --wait --pipe --collect \
+    -p User=fatfish -p Group=fatfish -p UMask=0077 \
+    -p StateDirectory=discordbigfatfish -p CacheDirectory=discordbigfatfish \
+    -p EnvironmentFile=/etc/discordbigfatfish/bot.env \
+    -p "WorkingDirectory=$release" \
+    -- /usr/local/bin/bun "$@"
+}
+run_release run db:migrate
+run_release run commands:deploy --scope guild --dry-run
+run_release run commands:deploy --scope guild
+
+sudo ln -sfnT "$release" /opt/discordbigfatfish/current
+sudo install -m 0644 "$release/deploy/systemd.service" /etc/systemd/system/discordbigfatfish.service
+sudo systemd-analyze verify /etc/systemd/system/discordbigfatfish.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now discordbigfatfish
+sudo systemctl status discordbigfatfish --no-pager
+sudo journalctl -u discordbigfatfish -n 50 --no-pager
+```
+
+在測試伺服器驗收後，可執行 `run_release run commands:deploy --scope global`。以一般成員和具備「管理頻道」權限的成員分別測試 `/install` 與 `/uninstall`。重複執行兩個指令，確認每次都有稽核紀錄。執行 `/uninstall` 後，確認頻道回到提及或 Reply 才觸發的模式。另測試多人前文與靜默判斷、繁中和粵語回覆、OCR、搜尋，以及年齡限制頻道的審查。使用測試模型或無害的預設拒絕樣本來核對審查與逾時路徑。
+
+更新時先準備新 release，執行型別檢查與測試，備份 PostgreSQL，停止 Bot，遷移後再切換 `current` 並啟動。新增指令時，請在已使用的註冊範圍重跑 `commands:deploy`。若須回滾且資料庫 schema 與舊版相容，將 `current` 指回上一版後重啟。schema 不相容時，依變更版本的回滾流程恢復備份。
+
+## 5. 稽核與資料維護
+
+用使用者原訊息的 Discord ID 查詢一輪處理狀態。明細包含使用者內容及模型回傳的推理欄位，應由授權管理員在受控環境內查閱。
+
+```sql
+SELECT id, trigger, state, response_id
+FROM turns WHERE id = '<MESSAGE_ID>';
+
+SELECT created_at, stage, outcome, data
+FROM audit_events WHERE turn_id = '<MESSAGE_ID>' ORDER BY sequence;
+```
+
+頻道指令稽核記錄每次有效的 `/install` 與 `/uninstall`。`changed` 標示這次是否改變狀態，`occurred_at` 來自 Discord 互動時間。遷移也會將原先仍啟用的頻道補記為 `legacy:` 開頭的安裝事件。
+
+```sql
+SELECT occurred_at, guild_id, channel_id, actor_id, action, changed, interaction_id
+FROM channel_installation_events
+WHERE guild_id = '<GUILD_ID>' AND channel_id = '<CHANNEL_ID>'
+ORDER BY occurred_at DESC, interaction_id DESC;
+```
+
+`journalctl` 顯示服務狀態與錯誤代碼。PostgreSQL 暫停時，已收到的事件保存在 `/var/lib/discordbigfatfish/inbox`，復原後依序入庫。佇列上限為 256 MiB，保留其中 16 MiB 給正在處理的稽核。監控磁碟容量、`journal_full`、`journal_flush_failed` 和 `delivery_unknown`。Bot 離線期間以 Discord 實際補送的事件為準。回覆時也會在權限允許下按需讀取近期前文。
+
+資料由管理員按用途和請求清理。若要整個清理受影響頻道，先停止服務並檢查佇列是否已補存。佇列仍有檔案時，先修復 PostgreSQL，再於服務停止時執行：
+
+```sh
+sudo systemctl stop discordbigfatfish
+run_release -e 'process.env.SPOOL_DIR = "/var/lib/discordbigfatfish/inbox"; await import("./scripts/replay-journal.ts")'
+```
+
+依使用者 ID 或訊息 ID 核對 `messages` 和 `audit_events`，確認要清除的頻道。以下做法會移除該頻道所有對話與稽核，包含其他人的對話及引用的前文。請在交易內先驗證頻道 ID 和影響範圍。刪除 `channels` 也會移除 `/install` 設定。
+
+```sql
+BEGIN;
+DELETE FROM turns WHERE channel_id = '<CHANNEL_ID>';
+DELETE FROM messages WHERE channel_id = '<CHANNEL_ID>';
+DELETE FROM channels WHERE id = '<CHANNEL_ID>';
+COMMIT;
+```
+
+刪除輪次會連帶移除前文快照、模型輸出和搜尋來源。刪除訊息會連帶移除向量。依同一刪除請求處理已發到 Discord 的回覆及加密備份，並記下備份還原時必須重套的刪除。確認待刪歷史訊息已在 Discord 上刪除，或維持 Bot 對該頻道的讀取停用，避免按需讀取時重新匯入。更新或停用第三方受託服務時，依隱私政策處理其留存資料。
