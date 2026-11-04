@@ -112,7 +112,7 @@ export class Conversation {
   private async allow(stage: "input" | "output", input: unknown, audit: RecordAudit) {
     const result = await this.model.json(`filter_${stage}`, prompt(`${this.prompts.filter}
 僅審查此階段的資料（${stage === "input" ? "輸入及前文" : "候選回覆及其語境"}）。
-請輸出 JSON，唯一欄位 "verdict"。可放行填 "allow"，偵測違規或無法確認安全填 "reject"。
+請輸出 JSON，唯一欄位 "verdict"。符合上述兒少性化或性剝削的判準填 "reject"，其餘填 "allow"。
 固定拒絕文案由程式處理。`, input), verdict, audit);
     await audit({ stage: `filter_${stage}`, outcome: result.verdict });
     return result.verdict === "allow";
