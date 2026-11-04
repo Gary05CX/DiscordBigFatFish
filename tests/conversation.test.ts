@@ -62,7 +62,10 @@ test("automatic replies may skip, while both explicit triggers bypass the decisi
   const service = new Conversation(model, prompts);
   const events: Audit[] = [];
   const audit = async (event: Audit) => { events.push(event); };
-  expect(await service.run(turn({ trigger: "installed" }), context, audit, ignore)).toEqual({ outcome: "skipped" });
+  const automatic = turn({ trigger: "installed" });
+  expect(await service.run(automatic, context, audit, ignore, async () => {
+    throw new Error("skipped messages cannot post Thinking");
+  })).toEqual({ outcome: "skipped" });
   for (const trigger of ["mention", "reply"] as const) {
     expect(await service.run(turn({ trigger }), context, audit, ignore)).toEqual({ outcome: "answered", reply: "可以啊。" });
   }
@@ -70,6 +73,12 @@ test("automatic replies may skip, while both explicit triggers bypass the decisi
   expect(calls[1].prompt[0].content).toContain(prompts.general);
   expect(calls[1].prompt[0].content).toContain("香港粵語");
   expect(events).toContainEqual({ stage: "decision", outcome: "skip", data: { reason: "旁人對話" } });
+
+  const accepted = scripted({ decide: { action: "reply", reason: "直接提問" }, answer: { final_text: "可以啊。" } });
+  await new Conversation(accepted.model, prompts).run(automatic, context, audit, ignore, async () => {
+    expect(accepted.calls.map(({ stage }) => stage)).toEqual(["decide"]);
+  });
+  expect(accepted.calls.map(({ stage }) => stage)).toEqual(["decide", "answer"]);
 });
 
 test("runaway closing markers invalidate a reply without blocking a valid Go code block", async () => {

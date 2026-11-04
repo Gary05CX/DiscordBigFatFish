@@ -3,6 +3,7 @@ import postgres from "postgres";
 const migrations = [
   [1, new URL("./migrations/001-initial.sql", import.meta.url)],
   [2, new URL("./migrations/002-channel-installation-events.sql", import.meta.url)],
+  [3, new URL("./migrations/003-thinking-replies.sql", import.meta.url)],
 ] as const;
 
 export const latestMigration = migrations.at(-1)![0];

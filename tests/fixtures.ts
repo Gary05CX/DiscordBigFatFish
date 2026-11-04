@@ -22,6 +22,6 @@ export function turn(overrides: Partial<Turn> = {}): Turn {
   const input = message("555000000000000002");
   return {
     id: input.id, message: input, scope: initialScope, trigger: "mention", state: "processing",
-    reply: null, sendStartedAt: null, sendAttempts: 0, ...overrides,
+    reply: null, thinkingId: null, thinkingStartedAt: null, sendStartedAt: null, sendAttempts: 0, ...overrides,
   };
 }

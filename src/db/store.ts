@@ -1,6 +1,6 @@
 import postgres from "postgres";
 import { latestMigration } from "./migrate.ts";
-import { temporaryError, type Audit, type ChannelObservation, type ChannelScope, type ChatMessage, type JournalEntry, type Turn } from "../types.ts";
+import { temporaryError, thinkingText, type Audit, type ChannelObservation, type ChannelScope, type ChatMessage, type JournalEntry, type Turn } from "../types.ts";
 
 export type InstallationAction = "install" | "uninstall";
 
@@ -13,6 +13,7 @@ type ScopeRow = {
 type TurnRow = ScopeRow & {
   id: string; trigger: Turn["trigger"]; state: Turn["state"]; snapshot: ChatMessage;
   reply: string | null; send_started_at: Date | null; send_attempts: number;
+  thinking_id: string | null; thinking_started_at: Date | null;
 };
 
 function scope(row: ScopeRow): ChannelScope {
@@ -26,6 +27,7 @@ function turn(row: TurnRow): Turn {
   return {
     id: row.id, scope: scope(row), message: row.snapshot, trigger: row.trigger,
     state: row.state, reply: row.reply, sendStartedAt: row.send_started_at?.toISOString() ?? null,
+    thinkingId: row.thinking_id, thinkingStartedAt: row.thinking_started_at?.toISOString() ?? null,
     sendAttempts: row.send_attempts,
   };
 }
@@ -147,8 +149,23 @@ export class PostgresStore {
         await addAudit(tx, id, entry.turnId, entry.event);
         return;
       }
+      if (entry.kind === "thinking") {
+        if (entry.outcome === "started") {
+          await tx`UPDATE turns SET thinking_started_at = now() WHERE id = ${entry.turnId}`;
+        } else if (entry.outcome === "posted") {
+          await tx`UPDATE turns SET thinking_id = ${entry.messageId} WHERE id = ${entry.turnId}`;
+        } else if (entry.outcome === "rejected") {
+          await tx`UPDATE turns SET thinking_started_at = NULL WHERE id = ${entry.turnId}`;
+        }
+        await addAudit(tx, id, entry.turnId, {
+          stage: "thinking", outcome: entry.outcome,
+          data: entry.outcome === "posted" ? { messageId: entry.messageId, text: thinkingText } : undefined,
+        });
+        return;
+      }
       if (entry.kind === "finish") {
-        await tx`UPDATE turns SET state = ${entry.reply ? "ready" : entry.outcome},
+        await tx`UPDATE turns SET state = CASE WHEN ${entry.reply != null} OR thinking_started_at IS NOT NULL
+          THEN 'ready' ELSE ${entry.outcome} END,
           reply = ${entry.reply ?? null} WHERE id = ${entry.turnId} AND state = 'processing'`;
         await addAudit(tx, id, entry.turnId, {
           stage: "turn", outcome: entry.outcome, data: { reply: entry.reply, detail: entry.data },
@@ -170,10 +187,12 @@ export class PostgresStore {
 
   async recoverProcessing() {
     await this.sql.begin(async (tx) => {
-      const rows = await tx<{ id: string; trigger: Turn["trigger"] }[]>`UPDATE turns
-        SET state = CASE WHEN trigger = 'installed' THEN 'interrupted' ELSE 'ready' END,
-            reply = CASE WHEN trigger = 'installed' THEN NULL ELSE ${temporaryError} END
-        WHERE state = 'processing' RETURNING id, trigger`;
+      const rows = await tx<{ id: string }[]>`UPDATE turns
+        SET state = CASE WHEN trigger = 'installed' AND thinking_started_at IS NULL
+                         THEN 'interrupted' ELSE 'ready' END,
+            reply = CASE WHEN trigger = 'installed' AND thinking_started_at IS NULL
+                         THEN NULL ELSE ${temporaryError} END
+        WHERE state = 'processing' RETURNING id`;
       for (const row of rows) {
         await addAudit(tx, crypto.randomUUID(), row.id, {
           stage: "turn", outcome: "interrupted", data: { reason: "process_restarted" },

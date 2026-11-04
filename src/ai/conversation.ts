@@ -55,6 +55,7 @@ export class Conversation {
     context: Context,
     audit: RecordAudit,
     requireCurrentScope: () => Promise<void>,
+    onReply?: () => Promise<void>,
   ): Promise<ConversationResult> {
     if (turn.trigger === "installed") {
       const choice = await this.model.json("decide", prompt(
@@ -66,6 +67,7 @@ export class Conversation {
     } else {
       await audit({ stage: "decision", outcome: "required", data: { trigger: turn.trigger } });
     }
+    await onReply?.();
     if (turn.scope.adult && !(await this.allow("input", context, audit))) {
       return { outcome: "refused", reply: this.prompts.refusal };
     }

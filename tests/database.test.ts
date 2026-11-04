@@ -11,7 +11,7 @@ import { PostgresStore } from "../src/db/store.ts";
 import { Journal } from "../src/logging/journal.ts";
 import { ConversationContext } from "../src/discord/context.ts";
 import { ChatWorker } from "../src/discord/worker.ts";
-import { temporaryError, type ChannelObservation, type JournalEntry } from "../src/types.ts";
+import { temporaryError, thinkingText, type ChannelObservation, type JournalEntry } from "../src/types.ts";
 import { botId, initialScope, message, turn, userId } from "./fixtures.ts";
 
 const testUrl = process.env.TEST_DATABASE_URL;
@@ -121,10 +121,13 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     await journal.flush();
     await saveAudit;
 
+    await apply({ kind: "thinking", turnId: current.id, outcome: "started" });
+    await apply({ kind: "thinking", turnId: current.id, outcome: "posted", messageId: "555000000000000004" });
     await store.recoverProcessing();
     const ready = await store.next();
     expect(ready?.state).toBe("ready");
     expect(ready?.reply).toBe(temporaryError);
+    expect(ready?.thinkingId).toBe("555000000000000004");
     const first = await store.startSending(current.id);
     const sending = await store.next();
     expect(sending?.sendStartedAt).toBe(first.startedAt);
@@ -135,7 +138,9 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     expect(await store.next()).toBeUndefined();
     const audit = await store.sql`SELECT stage, outcome, data FROM audit_events
       WHERE turn_id = ${current.id} ORDER BY sequence`;
-    expect(audit.map(({ outcome }) => outcome)).toEqual(["mention", "started", "received", "interrupted", "sent"]);
+    expect(audit.map(({ outcome }) => outcome)).toEqual([
+      "mention", "started", "received", "started", "posted", "interrupted", "sent",
+    ]);
     expect(audit[2].data).toEqual({ reasoning_content: "internal", source: "https://example.com" });
 
     const changed = { ...channel, adult: true, observedAt: "2026-11-04T00:00:05.000Z" };
@@ -151,6 +156,9 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
 
     const newInput = message("555000000000000006", "上一個人說了什麼？");
     await apply({ kind: "incoming", channel: other, messageId: newInput.id, message: newInput, trigger: "mention" });
+    const thinkingId = "555000000000000007";
+    const cancelledThinkingId = "555000000000000009";
+    const discarded: string[] = [];
     const discord = {
       botId,
       inspect: async () => other,
@@ -158,17 +166,28 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
       send: async (channelId: string, referenceId: string, text: string) => {
         expect(channelId).toBe(other.channelId);
         expect(referenceId).toBe(newInput.id);
+        expect(text).toBe(thinkingText);
+        return { ...message(thinkingId, text), authorId: botId, role: "assistant" as const };
+      },
+      edit: async (channelId: string, id: string, text: string) => {
+        expect(channelId).toBe(other.channelId);
+        expect(id).toBe(thinkingId);
         expect(text).toBe("上一位提到了另一個頻道的內容。");
         const [pending] = await store.sql`SELECT state FROM turns WHERE id = ${newInput.id}`;
         expect(pending.state).toBe("sending");
-        return { ...message("555000000000000007", text), authorId: botId, role: "assistant" as const };
+        return { ...message(id, text), authorId: botId, role: "assistant" as const };
       },
+      findThinking: async () => undefined,
+      discardThinking: async (_: string, id: string) => { discarded.push(id); return true; },
     };
     const fakeModel: LanguageModel = {
       async json<T>(stage: string, messages: Prompt, schema: z.ZodType<T>, audit: RecordAudit) {
         expect(stage).toBe("answer");
         expect(messages[1].content).toContain("另一個頻道的內容");
         expect(messages[1].content).not.toContain(prior.text);
+        const [pending] = await store.sql`SELECT thinking_id FROM turns WHERE id = ${newInput.id}`;
+        expect(pending.thinking_id).toBe(thinkingId);
+        expect(await store.sql`SELECT id FROM messages WHERE id = ${thinkingId}`).toHaveLength(0);
         await audit({ stage, outcome: "started", data: { messages } });
         const output = { final_text: "上一位提到了另一個頻道的內容。[1]" };
         await audit({ stage, outcome: "received", data: { output, reasoning_content: "僅供稽核" } });
@@ -196,6 +215,8 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     const automatic = message("555000000000000008", "待發的自動回覆");
     await apply({ kind: "incoming", channel: other, messageId: automatic.id, message: automatic, trigger: "installed" });
     expect((await store.next())?.id).toBe(automatic.id);
+    await apply({ kind: "thinking", turnId: automatic.id, outcome: "started" });
+    await apply({ kind: "thinking", turnId: automatic.id, outcome: "posted", messageId: cancelledThinkingId });
     await apply({ kind: "finish", turnId: automatic.id, outcome: "answered", reply: "已準備" });
     await store.changeInstallation(other, "uninstall", {
       id: "333000000000000009", userId, occurredAt: reinstalledAt,
@@ -203,6 +224,7 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     await worker.tick();
     const [cancelled] = await store.sql`SELECT state, response_id FROM turns WHERE id = ${automatic.id}`;
     expect(cancelled).toEqual({ state: "delivery_failed", response_id: null });
+    expect(discarded).toEqual([cancelledThinkingId]);
   } finally {
     await store.close();
     await admin`DROP SCHEMA IF EXISTS ${admin(schema)} CASCADE`;
@@ -231,6 +253,9 @@ test("delivery retries reuse the nonce and never resend after it expires", async
         if (calls.length === 1) throw new Error("uncertain");
         return { ...message("555000000000000004", "正文"), role: "assistant" };
       },
+      edit: async () => { throw new Error("no Thinking message to edit"); },
+      findThinking: async () => undefined,
+      discardThinking: async () => false,
     },
     { build: async () => { throw new Error("no generation during delivery"); } },
     { run: async () => { throw new Error("no generation during delivery"); } },
@@ -245,4 +270,39 @@ test("delivery retries reuse the nonce and never resend after it expires", async
   await worker.tick();
   expect(entries.at(-1)).toMatchObject({ kind: "delivery", outcome: "delivery_unknown" });
   expect(calls).toHaveLength(2);
+});
+
+test("a recovered Thinking message is edited even after its create nonce expires", async () => {
+  const entries: JournalEntry[] = [];
+  const thinkingId = "555000000000000004";
+  const startedAt = new Date(Date.now() - 61_000).toISOString();
+  const ready = turn({ state: "ready", reply: "正文", thinkingStartedAt: startedAt });
+  const worker = new ChatWorker(
+    {
+      next: async () => ready,
+      channelMatches: async () => true,
+      startSending: async () => ({ attempts: 1, startedAt: new Date().toISOString() }),
+    },
+    { commit: async (entry) => { entries.push(entry); } },
+    {
+      inspect: async () => initialScope,
+      send: async () => { throw new Error("no new reply after recovering the message ID"); },
+      edit: async (_, id, text) => {
+        expect(id).toBe(thinkingId);
+        expect(text).toBe(ready.reply!);
+        return { ...message(id, text), role: "assistant" };
+      },
+      findThinking: async (_, id, time) => {
+        expect(id).toBe(ready.id);
+        expect(time).toBe(startedAt);
+        return thinkingId;
+      },
+      discardThinking: async () => false,
+    },
+    { build: async () => { throw new Error("no generation during delivery"); } },
+    { run: async () => { throw new Error("no generation during delivery"); } },
+  );
+  await worker.tick();
+  expect(entries[0]).toEqual({ kind: "thinking", turnId: ready.id, outcome: "posted", messageId: thinkingId });
+  expect(entries.at(-1)).toMatchObject({ kind: "delivery", outcome: "sent", message: { id: thinkingId, text: "正文" } });
 });

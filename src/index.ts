@@ -30,9 +30,10 @@ async function start() {
     rest: {
       timeout: 10_000,
       retries: 0,
-      // A queued retry must not outlive Discord's nonce deduplication window.
+      // Keep delivery retries bounded so each attempt checks channel scope before publishing.
       rejectOnRateLimit: ({ method, route }) =>
-        method === "POST" && route.startsWith("/channels/") && route.endsWith("/messages"),
+        route.startsWith("/channels/") && ((method === "POST" && route.endsWith("/messages")) ||
+          (method === "PATCH" && route.includes("/messages/"))),
     },
   });
   await store.verify();

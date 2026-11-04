@@ -41,6 +41,8 @@ export interface Turn {
   trigger: Trigger;
   state: "processing" | "ready" | "sending";
   reply: string | null;
+  thinkingId: string | null;
+  thinkingStartedAt: string | null;
   sendStartedAt: string | null;
   sendAttempts: number;
 }
@@ -64,6 +66,8 @@ export type JournalEntry =
       referenceLookupFailed?: boolean;
     }
   | { kind: "audit"; turnId: string; event: Audit }
+  | { kind: "thinking"; turnId: string; outcome: "started" | "rejected" | "uncertain" }
+  | { kind: "thinking"; turnId: string; outcome: "posted"; messageId: string }
   | {
       kind: "finish";
       turnId: string;
@@ -80,3 +84,4 @@ export type JournalEntry =
     };
 
 export const temporaryError = "聊天暫時無法使用，請稍後再試。";
+export const thinkingText = "Thinking";
