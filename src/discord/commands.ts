@@ -25,7 +25,7 @@ export const commands = [
   ...installationCommands,
   new SlashCommandBuilder()
     .setName("usage")
-    .setDescription("查詢大肥魚累積的模型用量與美元費用估算")
+    .setDescription("查詢大肥魚累積的美元費用估算")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .setIntegrationTypes(ApplicationIntegrationType.GuildInstall)
     .setContexts(InteractionContextType.Guild),
@@ -46,24 +46,18 @@ export function createUsageHandler(store: Pick<PostgresStore, "usageTotals">, mo
       return;
     }
     if (!totals.matched) {
-      await interaction.editReply(`目前沒有可估算的 ${model.model} 用量。資料庫共有 ${totals.responses.toLocaleString("zh-TW")} 筆模型回應。`);
+      await interaction.editReply("目前沒有可估算的用量。");
       return;
     }
 
     const rates = await waferPrices(model);
-    let cost = "暫時無法取得適用的 Wafer 費率。";
-    if (rates && (!totals.cached || rates.cached !== undefined)) {
-      const usd = (totals.uncached * rates.input + totals.cached * (rates.cached ?? 0) + totals.output * rates.output) / 1_000_000;
-      cost = `**累積費用估算：US$${usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 10 })}**（按現行費率）`;
+    if (!rates || (totals.cached > 0 && rates.cached === undefined)) {
+      await interaction.editReply("暫時無法取得適用的 Wafer 費率。");
+      return;
     }
-    const format = (count: number) => count.toLocaleString("zh-TW");
-    const excluded = totals.responses - totals.matched;
-    await interaction.editReply([
-      cost,
-      `${model.model} · 資料庫留存的全部期間 · ${format(totals.matched)} 筆模型回應`,
-      `Token：一般輸入 ${format(totals.uncached)}｜快取輸入 ${format(totals.cached)}｜輸出 ${format(totals.output)}`,
-      ...(excluded ? [`另有 ${format(excluded)} 筆模型回應屬於其他模型、embedding 或缺少可用的用量，未計入。`] : []),
-    ].join("\n"));
+    const usd = (totals.uncached * rates.input + totals.cached * (rates.cached ?? 0) + totals.output * rates.output) / 1_000_000;
+    const amount = usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 10 });
+    await interaction.editReply(`累積費用估算：US$${amount}`);
   };
 }
 

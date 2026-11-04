@@ -83,7 +83,7 @@ export class PostgresStore {
 
   async usageTotals(model: string) {
     const [totals] = await this.sql<{
-      responses: number; matched: number; uncached: number; cached: number; output: number;
+      matched: number; uncached: number; cached: number; output: number;
     }[]>`
       WITH responses AS (
         SELECT stage <> 'embedding' AND lower(data->>'model') = lower(${model}) AS same_model,
@@ -102,8 +102,7 @@ export class PostgresStore {
       ), metered AS (
         SELECT *, same_model AND cached <= input AND output IS NOT NULL AS matched FROM tokens
       )
-      SELECT count(*)::float8 AS responses,
-        (count(*) FILTER (WHERE matched))::float8 AS matched,
+      SELECT (count(*) FILTER (WHERE matched))::float8 AS matched,
         COALESCE(sum(input - cached) FILTER (WHERE matched), 0)::float8 AS uncached,
         COALESCE(sum(cached) FILTER (WHERE matched), 0)::float8 AS cached,
         COALESCE(sum(output) FILTER (WHERE matched), 0)::float8 AS output

@@ -37,7 +37,7 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     await migrate(url.href);
     await store.verify();
     const usageModel = "DeepSeek-V4.1-Flash";
-    expect(await store.usageTotals(usageModel)).toEqual({ responses: 0, matched: 0, uncached: 0, cached: 0, output: 0 });
+    expect(await store.usageTotals(usageModel)).toEqual({ matched: 0, uncached: 0, cached: 0, output: 0 });
 
     const channel: ChannelObservation = initialScope;
     const occurredAt = channel.observedAt;
@@ -228,7 +228,6 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     expect(cancelled).toEqual({ state: "delivery_failed", response_id: null });
     expect(discarded).toEqual([cancelledThinkingId]);
 
-    const previousUsage = await store.usageTotals(usageModel);
     const usage = { prompt_tokens: 1100, prompt_tokens_details: { cached_tokens: 1000 },
       completion_tokens: 25, completion_tokens_details: { reasoning_tokens: 10 } };
     const recordUsage = (turnId: string, stage: string, outcome: string, data: unknown) =>
@@ -244,8 +243,7 @@ test.skipIf(!testUrl)("PostgreSQL migrations, scoped memory, recovery and journa
     await recordUsage(current.id, "embedding", "received", { model: usageModel, usage });
     await recordUsage(current.id, "web_search", "received", { model: usageModel, usage });
     await recordUsage(current.id, "answer", "invalid", { model: usageModel, usage });
-    expect(await store.usageTotals(usageModel)).toEqual({ responses: previousUsage.responses + 6,
-      matched: 2, uncached: 600, cached: 1000, output: 75 });
+    expect(await store.usageTotals(usageModel)).toEqual({ matched: 2, uncached: 600, cached: 1000, output: 75 });
   } finally {
     await store.close();
     await admin`DROP SCHEMA IF EXISTS ${admin(schema)} CASCADE`;

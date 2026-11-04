@@ -40,6 +40,6 @@ export async function waferPrices(config: ModelConfig) {
     const output = dollars(pricing.output_cents_per_million, pricing.output_microcents_per_million);
     if (input !== undefined && output !== undefined) return { input, cached, output };
   } catch {
-    // A catalog failure leaves the token totals available in /usage.
+    // Let /usage report that rates are unavailable.
   }
 }

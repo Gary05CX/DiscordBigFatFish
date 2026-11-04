@@ -56,7 +56,7 @@ test("usage replies privately and estimates uncached, cached, and output token c
   const handler = createUsageHandler({
     async usageTotals(model) {
       queries.push(model);
-      return { responses: 5, matched: 3, uncached: 1_000_000, cached: 1_000_000, output: 1_000_000 };
+      return { matched: 3, uncached: 36_000, cached: 39_723, output: 100_001 };
     },
   }, { baseUrl: "https://pass.wafer.ai/v1/", model, apiKey: "test-key" });
   const replies: string[] = [];
@@ -89,11 +89,9 @@ test("usage replies privately and estimates uncached, cached, and output token c
     expect(queries).toEqual([model]);
     expect(fetcher.mock.calls[0][0]).toBe("https://pass.wafer.ai/v1/models");
     expect(new Headers(fetcher.mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer test-key");
-    expect(replies.at(-1)).toContain("US$0.851");
-    expect(replies.at(-1)).toContain("另有 2 筆");
+    expect(replies.at(-1)).toBe("累積費用估算：US$0.072258988");
     await call();
-    expect(replies.at(-1)).toContain("無法取得適用的 Wafer 費率");
-    expect(replies.at(-1)).toContain("快取輸入 1,000,000");
+    expect(replies.at(-1)).toBe("暫時無法取得適用的 Wafer 費率。");
   } finally {
     fetcher.mockRestore();
   }
