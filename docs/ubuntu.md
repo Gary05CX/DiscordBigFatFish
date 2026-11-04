@@ -110,6 +110,8 @@ sudo journalctl -u discordbigfatfish -n 50 --no-pager
 
 ## 5. 稽核與資料維護
 
+`/usage` 會加總資料庫中與目前 `LLM_MODEL` 相符的用量，涵蓋重啟前仍留存的紀錄。`LLM_BASE_URL=https://pass.wafer.ai/v1` 時，指令透過 Wafer 模型目錄讀取現行費率，依一般輸入、快取輸入和輸出 token 分別估算美元費用。其他模型、embedding、未留下用量的請求及已清除的紀錄都不納入估算。歷史紀錄只有模型 ID，同名模型若曾透過其他供應商使用，也會套用現行 Wafer 費率。 [Wafer 模型目錄](https://docs.wafer.ai/serverless/models#pricing) · [Wafer 計費文件](https://docs.wafer.ai/serverless/usage#how-requests-are-billed)
+
 用使用者原訊息的 Discord ID 查詢一輪處理狀態。明細包含使用者內容及模型回傳的推理欄位，應由授權管理員在受控環境內查閱。
 
 ```sql

@@ -81,6 +81,37 @@ export class PostgresStore {
     return new Set(rows.map((row) => row.id));
   }
 
+  async usageTotals(model: string) {
+    const [totals] = await this.sql<{
+      responses: number; matched: number; uncached: number; cached: number; output: number;
+    }[]>`
+      WITH responses AS (
+        SELECT stage <> 'embedding' AND lower(data->>'model') = lower(${model}) AS same_model,
+          data #>> '{usage,prompt_tokens}' AS input,
+          COALESCE(data #>> '{usage,prompt_tokens_details,cached_tokens}', '0') AS cached,
+          data #>> '{usage,completion_tokens}' AS output
+        FROM audit_events
+        WHERE outcome = 'received'
+          AND stage IN ('decide', 'filter_input', 'filter_output', 'draft', 'search_gate', 'answer', 'embedding')
+      ), tokens AS (
+        SELECT same_model,
+          CASE WHEN input ~ '^[0-9]{1,18}$' THEN input::bigint END AS input,
+          CASE WHEN cached ~ '^[0-9]{1,18}$' THEN cached::bigint END AS cached,
+          CASE WHEN output ~ '^[0-9]{1,18}$' THEN output::bigint END AS output
+        FROM responses
+      ), metered AS (
+        SELECT *, same_model AND cached <= input AND output IS NOT NULL AS matched FROM tokens
+      )
+      SELECT count(*)::float8 AS responses,
+        (count(*) FILTER (WHERE matched))::float8 AS matched,
+        COALESCE(sum(input - cached) FILTER (WHERE matched), 0)::float8 AS uncached,
+        COALESCE(sum(cached) FILTER (WHERE matched), 0)::float8 AS cached,
+        COALESCE(sum(output) FILTER (WHERE matched), 0)::float8 AS output
+      FROM metered
+    `;
+    return totals;
+  }
+
   async changeInstallation(
     channel: ChannelObservation,
     action: InstallationAction,

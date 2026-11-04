@@ -1,13 +1,13 @@
 import { REST, Routes } from "discord.js";
 import { discordCredentials } from "../src/config.ts";
-import { installationCommands } from "../src/discord/commands.ts";
+import { commands } from "../src/discord/commands.ts";
 
 const args = process.argv.slice(2);
 const scope = args[args.indexOf("--scope") + 1];
 if (!args.includes("--scope") || (scope !== "guild" && scope !== "global")) {
   throw new Error("Usage: bun run commands:deploy --scope guild|global [--dry-run]");
 }
-const commands = installationCommands.map((command) => {
+const payloads = commands.map((command) => {
   const payload = command.toJSON();
   if (scope === "guild") {
     // Context and integration types apply to global commands.
@@ -17,7 +17,7 @@ const commands = installationCommands.map((command) => {
   return payload;
 });
 if (args.includes("--dry-run")) {
-  console.log(JSON.stringify({ scope, commands }, null, 2));
+  console.log(JSON.stringify({ scope, commands: payloads }, null, 2));
 } else {
   const { token, applicationId, testGuildId } = discordCredentials();
   if (scope === "guild" && !testGuildId) throw new Error("Set DISCORD_TEST_GUILD_ID");
@@ -30,8 +30,8 @@ if (args.includes("--dry-run")) {
     ? Routes.applicationGuildCommands(application.id, testGuildId!)
     : Routes.applicationCommands(application.id);
   // POST updates a command of the same name and type in this scope.
-  for (const command of commands) {
+  for (const command of payloads) {
     await rest.post(route, { body: command });
   }
-  console.log(`Registered /install and /uninstall in ${scope} scope.`);
+  console.log(`Registered ${payloads.map(({ name }) => `/${name}`).join(", ")} in ${scope} scope.`);
 }
