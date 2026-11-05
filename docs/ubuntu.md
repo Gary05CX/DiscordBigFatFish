@@ -110,6 +110,10 @@ sudo journalctl -u discordbigfatfish -n 50 --no-pager
 
 ## 5. 稽核與資料維護
 
+多 Bot 的設定與額度請見 [README](../README.md#多隻-bot-共用頻道)。更新到支援互聊的版本時，先停止服務、備份並執行 `db:migrate`；第 007 號遷移新增發話者 bot 標記、佔位完成狀態和持久額度。請在 BigFatFish、Kurone、SennChan 三個資料庫分別執行遷移。既有 `.env` 可新增 `PEER_BOT_IDS` 和各項額度；留空的白名單維持不互聊。
+
+`messages.author_is_bot` 區分真人與 bot。`peer_turn_claims` 保存每次獲准評估的真人訊息 ID 與時間；`audit_events` 的 `peer_gate` 會記錄放行或略過原因，例如 `peer_turn_limit`、`peer_cooldown`、`peer_no_recent_human`。限制會先於任何付費模型呼叫，略過結果也會保存至 `turn_log`。資料清理時刪除輪次或真人訊息會連帶移除額度紀錄。
+
 `/usage` 會加總資料庫中與目前 `LLM_MODEL` 相符的用量，涵蓋重啟前仍留存的紀錄。`LLM_BASE_URL=https://pass.wafer.ai/v1` 時，指令透過 Wafer 模型目錄讀取現行費率，依一般輸入、快取輸入和輸出 token 分別估算美元費用。其他模型、embedding、未留下用量的請求及已清除的紀錄都不納入估算。歷史紀錄只有模型 ID，同名模型若曾透過其他供應商使用，也會套用現行 Wafer 費率。 [Wafer 模型目錄](https://docs.wafer.ai/serverless/models#pricing) · [Wafer 計費文件](https://docs.wafer.ai/serverless/usage#how-requests-are-billed)
 
 `turn_log` 是一張實體橫表，每則收到的訊息一列。用伺服器、頻道和收訊時的安裝狀態篩選，包含明確提及或回覆 Bot 的訊息。收訊時建立紀錄，處理結束或中斷時彙整前文、用量、來源和工具，送達後寫入送達結果。

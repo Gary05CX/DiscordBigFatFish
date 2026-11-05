@@ -2,7 +2,7 @@ import { ModelError, type Embedder, type RecordAudit } from "../ai/model.ts";
 import { eligibleImage, readImage } from "../ai/ocr.ts";
 import { hasRepeatedClosingMarkers, withoutBotMention } from "../ai/presentation.ts";
 import type { PostgresStore } from "../db/store.ts";
-import type { ChatMessage, Turn } from "../types.ts";
+import { thinkingText, type ChatMessage, type Turn } from "../types.ts";
 import type { DiscordGateway } from "./gateway.ts";
 
 export type ContextStore = Pick<PostgresStore,
@@ -13,7 +13,8 @@ function newestFirst(a: ChatMessage, b: ChatMessage) {
 }
 
 function usableHistory(message: ChatMessage) {
-  return message.role !== "assistant" || !hasRepeatedClosingMarkers(message.text);
+  return !(message.isBot || message.role === "assistant") ||
+    (message.text !== thinkingText && !hasRepeatedClosingMarkers(message.text));
 }
 
 function textForMemory(message: ChatMessage, botId: string) {
@@ -25,6 +26,8 @@ export function contextMessage(message: ChatMessage, botId: string, current = fa
     id: message.id,
     referenceId: message.referenceId,
     author: message.author.slice(0, 100),
+    authorId: message.authorId,
+    isBot: message.isBot ?? message.role === "assistant",
     role: message.role,
     text: withoutBotMention(message.text, botId).slice(0, current ? 4000 : 700),
     ...(message.ocr && { imageText: message.ocr.slice(0, current ? 2400 : 700) }),
@@ -105,6 +108,7 @@ export class ConversationContext {
     await audit({ stage: "context", outcome: "assembled",
       data: { recentIds: recent.map((message) => message.id), memoryIds: older.map((message) => message.id), history } });
     return {
+      self: { id: this.discord.botId },
       current: contextMessage(input, this.discord.botId, true),
       history,
     };

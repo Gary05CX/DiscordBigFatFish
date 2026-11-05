@@ -25,7 +25,7 @@ export interface Prompts {
 
 export async function loadPrompts(): Promise<Prompts> {
   const [general, adult, filter] = await Promise.all(
-    ["systemPrompt.md", "system18Prompt.md", "filerSystemPrompt.md"].map((name) =>
+    ["systemPrompt.md", "system18Prompt.md", "filterSystemPrompt.md"].map((name) =>
       Bun.file(new URL(`../../${name}`, import.meta.url)).text()),
   );
   const refusal = filter.match(/回覆固定為：「([^」]+)」/)?.[1];
@@ -61,9 +61,9 @@ export class Conversation {
     requireCurrentScope: () => Promise<void>,
     onReply?: () => Promise<void>,
   ): Promise<ConversationResult> {
-    if (turn.trigger === "installed") {
+    if (turn.trigger === "installed" || turn.message.isBot) {
       const choice = await this.model.json("decide", prompt(
-        "判斷這則新訊息是否適合聊天機器人插話。有明確提問、邀請或能提供具體協助時可回覆；旁人之間的對話和單純閒聊通常保持安靜。不要為了維持頻道活躍而發言。只輸出 JSON，欄位 action 為 reply 或 skip，reason 為一行簡短的決策原因。",
+        `${this.prompts.general}\n判斷這則新訊息是否適合由你插話。self.id 是你的 Discord ID，isBot 標示其他機器人。有明確提問、邀請或能提供具體協助時可回覆；旁人之間的對話和單純閒聊通常保持安靜。只叫另一位角色時通常略過；向大家提問時，你與其他角色可各自回應。其他 bot 已有充分回答時，除非有實質補充或修正，否則略過。對 bot 的訊息尤其節制，避免附和、重複答案、互相提問或延長話題。不要為了維持頻道活躍而發言。只輸出 JSON，欄位 action 為 reply 或 skip，reason 為一行簡短的決策原因。`,
         context,
       ), decision, audit);
       await audit({ stage: "decision", outcome: choice.action, data: { reason: choice.reason } });
@@ -82,6 +82,7 @@ export class Conversation {
       turn.scope.adult ? "" : "這是一般頻道。回覆必須適合未成年讀者，避免露骨色情或性角色扮演。",
       '以 JSON 欄位 "final_text" 提供單則回覆正文，請勿輸出思考、來源、引用、網址或調試資訊。',
       "聊天正文直接輸出文字。需要展示程式碼時才使用成對的 Markdown 程式碼圍欄。",
+      "依 authorId、isBot 和 self.id 分辨發話者，只扮演自己，不代替其他角色說話。多位 bot 可回應同一位使用者；對其他 bot 只作必要補充，不主動點名、反問或邀請它繼續，以免循環對話。",
       "如果無法查證最新資訊，請直接說明不確定。只能根據實際取得的搜尋結果聲稱有搜尋。",
       context.current.attachmentCount && !context.current.imageText
         ? "這輪沒有可用的圖片辨識文字。若使用者詢問圖片，只能請他描述畫面或貼上文字。" : "",

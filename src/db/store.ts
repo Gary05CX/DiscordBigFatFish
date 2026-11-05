@@ -1,5 +1,6 @@
 import postgres from "postgres";
 import { latestMigration } from "./migrate.ts";
+import type { PeerPolicy } from "../config.ts";
 import { temporaryError, thinkingText, type Attachment, type Audit, type ChannelObservation, type ChannelScope, type ChatMessage, type JournalEntry, type Turn } from "../types.ts";
 
 export type InstallationAction = "install" | "uninstall";
@@ -12,6 +13,7 @@ type ScopeRow = {
 type MessageRow = {
   id: string; author_id: string; author_name: string; role: ChatMessage["role"];
   content: string; created_at: Date; reference_id: string | null; ocr: string | null;
+  author_is_bot: boolean;
 };
 type AttachmentRow = {
   message_id: string; id: string; filename: string; url: string; content_type: string | null;
@@ -49,6 +51,7 @@ async function readMessages(sql: Sql, rows: MessageRow[]): Promise<ChatMessage[]
     id: row.id, authorId: row.author_id, author: row.author_name, role: row.role,
     text: row.content, createdAt: row.created_at.toISOString(), referenceId: row.reference_id,
     attachments: byMessage.get(row.id) ?? [],
+    ...(row.author_is_bot && { isBot: true }),
     ...(row.ocr !== null && { ocr: row.ocr }),
   }));
 }
@@ -81,9 +84,10 @@ async function observe(sql: Sql, channel: ChannelObservation, boundary = channel
 
 async function addMessage(sql: Sql, channel: ChannelScope, message: ChatMessage) {
   const inserted = await sql`
-    INSERT INTO messages (id, channel_id, epoch, author_id, author_name, role, content, created_at, reference_id, ocr)
+    INSERT INTO messages (id, channel_id, epoch, author_id, author_name, role, content, created_at, reference_id, ocr, author_is_bot)
     VALUES (${message.id}, ${channel.channelId}, ${channel.epoch}, ${message.authorId}, ${message.author},
-      ${message.role}, ${message.text}, ${message.createdAt}, ${message.referenceId}, ${message.ocr ?? null})
+      ${message.role}, ${message.text}, ${message.createdAt}, ${message.referenceId}, ${message.ocr ?? null},
+      ${message.isBot ?? message.role === "assistant"})
     ON CONFLICT (id) DO NOTHING RETURNING id
   `;
   if (!inserted.length || !message.attachments.length) return;
@@ -121,6 +125,39 @@ export class PostgresStore {
   async installed() {
     const rows = await this.sql<{ id: string }[]>`SELECT id FROM channels WHERE installed_at IS NOT NULL`;
     return new Set(rows.map((row) => row.id));
+  }
+
+  async claimPeerTurn(turn: Turn, policy: PeerPolicy) {
+    return this.sql.begin(async (tx) => {
+      // Serializes competing claims for this bot's channel, including multiple workers.
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended(${turn.scope.channelId}, 7))`;
+      if (!turn.message.isBot || !policy.ids.includes(turn.message.authorId) || !policy.maxTurnsPerHuman) {
+        return { allowed: false, reason: "peer_disabled" };
+      }
+      const [channel] = await tx<{ active: boolean }[]>`SELECT
+        installed_at <= ${turn.message.createdAt}::timestamptz AND epoch = ${turn.scope.epoch} AS active
+        FROM channels WHERE id = ${turn.scope.channelId}`;
+      if (!channel?.active) return { allowed: false, reason: "peer_not_installed" };
+      const [human] = await tx<{ id: string }[]>`SELECT m.id FROM messages m JOIN channels c ON c.id = m.channel_id
+        WHERE m.channel_id = ${turn.scope.channelId} AND m.epoch = ${turn.scope.epoch}
+          AND NOT m.author_is_bot AND m.role = 'user' AND m.id::numeric < ${turn.id}::numeric
+          AND m.created_at >= c.installed_at
+          AND m.created_at >= now() - ${policy.humanWindowSeconds} * interval '1 second'
+          AND m.created_at <= now()
+        ORDER BY m.id::numeric DESC LIMIT 1`;
+      if (!human) return { allowed: false, reason: "peer_no_recent_human" };
+      const [budget] = await tx<{ used: number; cooling: boolean }[]>`SELECT
+        (SELECT count(*)::integer FROM peer_turn_claims WHERE channel_id = ${turn.scope.channelId}
+          AND epoch = ${turn.scope.epoch} AND human_message_id = ${human.id}) AS used,
+        EXISTS (SELECT 1 FROM peer_turn_claims WHERE channel_id = ${turn.scope.channelId}
+          AND claimed_at > now() - ${policy.cooldownSeconds} * interval '1 second') AS cooling`;
+      if (budget.used >= policy.maxTurnsPerHuman) return { allowed: false, reason: "peer_turn_limit", humanId: human.id };
+      if (budget.cooling) return { allowed: false, reason: "peer_cooldown", humanId: human.id };
+      const rows = await tx`INSERT INTO peer_turn_claims (turn_id, channel_id, epoch, human_message_id)
+        VALUES (${turn.id}, ${turn.scope.channelId}, ${turn.scope.epoch}, ${human.id})
+        ON CONFLICT DO NOTHING RETURNING turn_id`;
+      return { allowed: rows.length === 1, reason: rows.length ? "peer_reserved" : "peer_duplicate", humanId: human.id };
+    });
   }
 
   async usageTotals(model: string) {
@@ -227,27 +264,40 @@ export class PostgresStore {
       }
       if (entry.kind === "incoming") {
         // A duplicate Gateway event must not update the channel epoch.
-        const seen = await tx`SELECT id FROM turns WHERE id = ${entry.messageId}`;
-        if (seen.length) return;
+        const seen = await tx`SELECT id, peer_pending FROM turns WHERE id = ${entry.messageId} FOR UPDATE`;
+        const revision = seen.length && seen[0].peer_pending && entry.peerFinal && entry.message?.isBot;
+        if (seen.length && !revision) return;
         const channel = await observe(tx, entry.channel, entry.message?.createdAt);
         const stale = channel.adult !== entry.channel.adult ||
           (entry.message && channel.historyAfter && entry.message.createdAt < channel.historyAfter);
-        const eligible = Boolean(entry.trigger && entry.message && !stale);
+        const eligible = Boolean(entry.trigger && entry.message && !stale && !entry.peerPending);
+        if (revision && entry.message) {
+          // A peer edits its Thinking placeholder into its answer. This may queue exactly once.
+          await tx`UPDATE messages SET content = ${entry.message.text}, reference_id = ${entry.message.referenceId}
+            WHERE id = ${entry.messageId}`;
+          await tx`UPDATE turns SET peer_pending = false, trigger = ${entry.trigger ?? null},
+            state = ${eligible ? "queued" : "skipped"}, installed_at_receipt = ${entry.installedAtReceipt ?? null}
+            WHERE id = ${entry.messageId}`;
+          await addAudit(tx, id, entry.messageId, { stage: "trigger", outcome: eligible ? entry.trigger! : "skipped",
+            data: { reason: entry.intakeReason, peerFinal: true, text: entry.message.text, stale: Boolean(stale) } });
+          return;
+        }
         if (entry.message) {
           // Retain the input even when its obsolete age scope prevents processing.
           await addMessage(tx, stale ? { ...channel, epoch: -1 } : channel, entry.message);
         }
         const rows = await tx`
-          INSERT INTO turns (id, channel_id, epoch, adult, trigger, state, installed_at_receipt)
+          INSERT INTO turns (id, channel_id, epoch, adult, trigger, state, installed_at_receipt, peer_pending)
           VALUES (${entry.messageId}, ${channel.channelId}, ${channel.epoch},
                   ${channel.adult}, ${entry.trigger ?? null}, ${eligible ? "queued" : "skipped"},
-                  ${entry.installedAtReceipt ?? (entry.trigger === "installed" ? true : null)})
+                  ${entry.installedAtReceipt ?? (entry.trigger === "installed" ? true : null)}, ${entry.peerPending ?? false})
           ON CONFLICT DO NOTHING RETURNING id
         `;
         if (!rows.length) return;
         await addAudit(tx, id, entry.messageId, {
           stage: "trigger", outcome: eligible ? entry.trigger! : "skipped",
-          data: { stale: Boolean(stale), referenceLookupFailed: entry.referenceLookupFailed ?? false },
+          data: { stale: Boolean(stale), referenceLookupFailed: entry.referenceLookupFailed ?? false,
+            reason: entry.intakeReason, peerPending: entry.peerPending ?? false },
         });
         return;
       }
@@ -309,9 +359,11 @@ export class PostgresStore {
   async recoverProcessing() {
     await this.sql.begin(async (tx) => {
       const rows = await tx<{ id: string }[]>`UPDATE turns
-        SET state = CASE WHEN trigger = 'installed' AND thinking_started_at IS NULL
+        SET state = CASE WHEN (trigger = 'installed' OR EXISTS (
+                           SELECT 1 FROM messages m WHERE m.id = turns.id AND m.author_is_bot)) AND thinking_started_at IS NULL
                          THEN 'interrupted' ELSE 'ready' END,
-            reply = CASE WHEN trigger = 'installed' AND thinking_started_at IS NULL
+            reply = CASE WHEN (trigger = 'installed' OR EXISTS (
+                           SELECT 1 FROM messages m WHERE m.id = turns.id AND m.author_is_bot)) AND thinking_started_at IS NULL
                          THEN NULL ELSE ${temporaryError} END
         WHERE state = 'processing' RETURNING id`;
       for (const row of rows) {
@@ -333,7 +385,7 @@ export class PostgresStore {
         await addAudit(tx, crypto.randomUUID(), pending.id, { stage: "turn", outcome: "started" });
       }
       const [row] = await tx<TurnRow[]>`
-        SELECT m.id, m.author_id, m.author_name, m.role, m.content, m.created_at, m.reference_id, m.ocr,
+        SELECT m.id, m.author_id, m.author_name, m.role, m.content, m.created_at, m.reference_id, m.ocr, m.author_is_bot,
           t.channel_id, t.epoch, t.adult, t.trigger, t.state, t.reply,
           t.send_started_at, t.send_attempts, t.thinking_id, t.thinking_started_at,
           c.guild_id, c.observed_at, c.history_after
@@ -408,7 +460,7 @@ export class PostgresStore {
           AND m.id::numeric < ${olderThan}::numeric AND NOT (m.id = ANY(${excluded}::text[]))
           AND e.model_key = ${key} AND vector_dims(e.embedding) = ${query.length}
       )
-      SELECT id, author_id, author_name, role, content, created_at, reference_id, ocr
+      SELECT id, author_id, author_name, role, content, created_at, reference_id, ocr, author_is_bot
       FROM candidates ORDER BY embedding <=> ${JSON.stringify(query)}::vector,
         id::numeric DESC LIMIT 5`;
     return readMessages(this.sql, rows);

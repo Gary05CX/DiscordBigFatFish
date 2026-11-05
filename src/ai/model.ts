@@ -80,6 +80,8 @@ export function createLanguageModel(config: ModelConfig): LanguageModel {
         messages,
         response_format: { type: "json_object" },
         stream: false,
+        max_tokens: ["decide", "filter_input", "filter_output", "search_gate"].includes(stage)
+          ? config.controlMaxTokens ?? 512 : config.maxOutputTokens ?? 2048,
         ...(config.effort && { reasoning_effort: config.effort }),
       }, 25_000, stage, audit);
       const parsed = completion.safeParse(raw);

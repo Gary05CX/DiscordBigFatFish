@@ -1,4 +1,5 @@
 import { ModelError, type RecordAudit } from "../ai/model.ts";
+import type { PeerPolicy } from "../config.ts";
 import type { Conversation } from "../ai/conversation.ts";
 import type { PostgresStore } from "../db/store.ts";
 import { JournalError, type Journal } from "../logging/journal.ts";
@@ -15,11 +16,13 @@ class ScopeChanged extends Error {}
 
 export class ChatWorker {
   constructor(
-    private readonly store: Pick<PostgresStore, "next" | "startSending" | "channelMatches">,
+    private readonly store: Pick<PostgresStore, "next" | "startSending" | "channelMatches"> &
+      Partial<Pick<PostgresStore, "claimPeerTurn">>,
     private readonly journal: Pick<Journal, "commit">,
     private readonly discord: Pick<DiscordGateway, "inspect" | "send" | "edit" | "findThinking" | "discardThinking">,
     private readonly context: Pick<ConversationContext, "build">,
     private readonly conversation: Pick<Conversation, "run">,
+    private readonly peers?: PeerPolicy,
   ) {}
 
   async tick() {
@@ -34,7 +37,7 @@ export class ChatWorker {
   }
 
   private async currentScope(turn: Turn) {
-    const automaticMessageTime = turn.trigger === "installed" ? turn.message.createdAt : undefined;
+    const automaticMessageTime = turn.trigger === "installed" || turn.message.isBot ? turn.message.createdAt : undefined;
     if (!(await this.store.channelMatches(turn.scope, automaticMessageTime))) return false;
     const observed = await this.discord.inspect(turn.scope);
     if (!observed) return false;
@@ -53,6 +56,7 @@ export class ChatWorker {
       await audit({ stage: "channel_scope", outcome: "confirmed" });
     };
     let acknowledged = false;
+    const automatic = turn.trigger === "installed" || turn.message.isBot;
     const onAutomaticReply = async () => {
       await requireCurrentScope();
       acknowledged = await this.showThinking(turn);
@@ -60,15 +64,25 @@ export class ChatWorker {
     let result: Awaited<ReturnType<Conversation["run"]>>;
     try {
       await requireCurrentScope();
-      if (turn.trigger !== "installed") acknowledged = await this.showThinking(turn);
+      if (turn.message.isBot) {
+        const reservation = this.peers && this.store.claimPeerTurn
+          ? await this.store.claimPeerTurn(turn, this.peers) : { allowed: false, reason: "peer_disabled" };
+        await audit({ stage: "peer_gate", outcome: reservation.allowed ? "allowed" : "blocked", data: reservation });
+        if (!reservation.allowed) {
+          await audit({ stage: "decision", outcome: "skip", data: { reason: reservation.reason } });
+          await this.journal.commit({ kind: "finish", turnId: turn.id, outcome: "skipped", data: { reason: reservation.reason } });
+          return;
+        }
+      }
+      if (!automatic) acknowledged = await this.showThinking(turn);
       const context = await this.context.build(turn, audit);
       result = await this.conversation.run(turn, context, audit, requireCurrentScope,
-        turn.trigger === "installed" ? onAutomaticReply : undefined);
+        automatic ? onAutomaticReply : undefined);
     } catch (error) {
       if (error instanceof JournalError) throw error;
       await this.journal.commit({
         kind: "finish", turnId: turn.id, outcome: "failed",
-        reply: !(error instanceof ScopeChanged) && (turn.trigger !== "installed" || acknowledged)
+        reply: !(error instanceof ScopeChanged) && (!automatic || acknowledged)
           ? temporaryError : undefined,
         data: { reason: error instanceof ScopeChanged ? "scope_or_installation_changed" :
           error instanceof ModelError ? error.message : "context_or_platform_failure" },

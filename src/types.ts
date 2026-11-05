@@ -25,6 +25,7 @@ export interface ChatMessage {
   authorId: string;
   author: string;
   role: "user" | "assistant";
+  isBot?: boolean;
   text: string;
   createdAt: string;
   referenceId: string | null;
@@ -87,6 +88,9 @@ export type JournalEntry =
       trigger?: Trigger;
       installedAtReceipt?: boolean;
       referenceLookupFailed?: boolean;
+      intakeReason?: string;
+      peerPending?: boolean;
+      peerFinal?: boolean;
     }
   | { kind: "audit"; turnId: string; event: Audit }
   | { kind: "thinking"; turnId: string; outcome: "started" | "rejected" | "uncertain" }

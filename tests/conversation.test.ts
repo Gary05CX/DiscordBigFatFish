@@ -28,6 +28,7 @@ function scripted(responses: Record<string, unknown>) {
 
 const prompts = await loadPrompts();
 const context = {
+  self: { id: botId },
   current: contextMessage(message("555000000000000002", "點解會咁？"), botId, true),
   history: [contextMessage(message("555000000000000001", "剛才有人提到東京下雨。"), botId)],
 };
@@ -182,6 +183,7 @@ test("provider outputs remain in audit, and effort is sent only to the chat API"
       z.object({ final_text: z.string() }), audit);
     expect(answer).toEqual({ final_text: "答案" });
     expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).reasoning_effort).toBe("low");
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).max_tokens).toBe(2048);
     expect(JSON.stringify(events)).toContain("供應商提供的推理");
     expect(JSON.stringify(events)).not.toContain("secret");
     expect(await createEmbedder(config).encode(["問題"], audit)).toEqual([[1, 2]]);

@@ -32,12 +32,18 @@ export function humanTextMessage(message: Message) {
   return message.channel.type === ChannelType.GuildText && regularMessage(message) && !message.author.bot;
 }
 
+export function participantMessage(message: Message, botId: string, peers: ReadonlySet<string>) {
+  return message.channel.type === ChannelType.GuildText && regularMessage(message) &&
+    message.author.id !== botId && (!message.author.bot || peers.has(message.author.id));
+}
+
 export function snapshot(message: Message, role: ChatMessage["role"]): ChatMessage {
   return {
     id: message.id,
     authorId: message.author.id,
     author: message.member?.displayName ?? message.author.displayName,
     role,
+    ...(message.author.bot && { isBot: true }),
     text: message.content,
     createdAt: message.createdAt.toISOString(),
     referenceId: message.reference?.messageId ?? null,
@@ -71,7 +77,7 @@ export async function messageTrigger(
 }
 
 export class DiscordGateway {
-  constructor(private readonly client: Client<true>) {}
+  constructor(private readonly client: Client<true>, private readonly peers: ReadonlySet<string> = new Set()) {}
 
   get botId() { return this.client.user.id; }
 
@@ -89,7 +95,8 @@ export class DiscordGateway {
     if (channel?.type !== ChannelType.GuildText) return [];
     const history = await channel.messages.fetch({ before, limit, cache: false });
     return history.filter((message) => regularMessage(message) &&
-      (!message.author.bot || (message.author.id === this.botId && !this.isThinking(message)))).map((message) =>
+      (!message.author.bot || ((message.author.id === this.botId || this.peers.has(message.author.id)) &&
+        message.content !== thinkingText))).map((message) =>
       snapshot(message, message.author.id === this.botId ? "assistant" : "user"));
   }
 

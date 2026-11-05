@@ -4,7 +4,7 @@ bot的回答不會附有任何思考，來源；但必須留在數據庫。
 如果是一個跑過`/install`的頻道，則記下該頻道的ID。
 被標記後的頻道跟bot的對話可以無需mention就開啟對話，否則會被mention或reply呼叫。
 
-對於非NSFW的頻道，system prompt使用`systemPrompt.md`；對於NSFW的頻道則使用`filerSystemPrompt.md`作為審查，審查通過後則使用`system18Prompt.md`。
+對於非NSFW的頻道，system prompt使用`systemPrompt.md`；對於NSFW的頻道則使用`filterSystemPrompt.md`作為審查，審查通過後則使用`system18Prompt.md`。
 
 數據庫必須把所有輸入的對話，包括前文，以及AI輸出的結果，均存在數據庫；AI一切的動作，無論有沒有被觸發回覆，都需要完整log下來。
 
