@@ -5,16 +5,6 @@ on:
       release_tag:
         description: Existing tag at the selected commit, or leave blank to build artifacts only
         type: string
-  workflow_call:
-    inputs:
-      core_ref:
-        type: string
-        required: true
-      release_tag:
-        type: string
-    secrets:
-      CORE_READ_TOKEN:
-        required: true
 permissions:
   contents: read
 jobs:
@@ -36,34 +26,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v5
-        with:
-          path: profile
-      - uses: actions/checkout@v5
-        with:
-          repository: Gary05CX/DiscordBigFatFish
-          ref: ${{ inputs.core_ref || github.sha }}
-          token: ${{ secrets.CORE_READ_TOKEN || github.token }}
-          path: core
       - uses: actions/setup-go@v6
         with:
-          go-version-file: core/go.mod
-          cache-dependency-path: core/go.sum
-      - name: Verify the core revision
-        working-directory: core
-        shell: bash
-        env:
-          CORE_REF: ${{ inputs.core_ref }}
-        run: |
-          if [[ -n "$CORE_REF" && "$(git rev-parse HEAD)" != "$CORE_REF" ]]; then
-            echo 'core_ref must be the full commit SHA used for this release' >&2
-            exit 1
-          fi
+          go-version-file: go.mod
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Package Linux and macOS releases
         if: runner.os != 'Windows'
-        working-directory: core
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -73,13 +43,13 @@ jobs:
           CGO_ENABLED=1 go build -trimpath -ldflags "-X main.version=$revision" -o "$RUNNER_TEMP/discord-bot" ./cmd/discord-bot
           "$RUNNER_TEMP/discord-bot" version
           "$RUNNER_TEMP/discord-bot" commands deploy --scope global --dry-run
-          python deploy/package-go.py --profile-tree ../profile --binary "$RUNNER_TEMP/discord-bot" \
-            --target "$TARGET" --kind duckdb --version "$revision" --output ../dist
+          python deploy/package-go.py --binary "$RUNNER_TEMP/discord-bot" \
+            --target "$TARGET" --kind duckdb --version "$revision" --output dist
           if [ "$RUNNER_OS" = Linux ]; then
             CGO_ENABLED=0 go build -trimpath -tags postgresonly -ldflags "-X main.version=$revision" -o "$RUNNER_TEMP/discord-bot-pg" ./cmd/discord-bot
             "$RUNNER_TEMP/discord-bot-pg" version
-            python deploy/package-go.py --profile-tree ../profile --binary "$RUNNER_TEMP/discord-bot-pg" \
-              --target "$TARGET" --kind postgres --version "$revision" --output ../dist
+            python deploy/package-go.py --binary "$RUNNER_TEMP/discord-bot-pg" \
+              --target "$TARGET" --kind postgres --version "$revision" --output dist
           fi
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
@@ -96,14 +66,13 @@ jobs:
           CXX: g++
         run: |
           set -eu
-          cd core
           revision=$(git rev-parse --short=12 HEAD)
           go test ./...
           go build -trimpath -ldflags "-X main.version=$revision -extldflags=-static" -o discord-bot.exe ./cmd/discord-bot
           ./discord-bot.exe version
           ./discord-bot.exe commands deploy --scope global --dry-run
-          python deploy/package-go.py --profile-tree ../profile --binary discord-bot.exe \
-            --target windows-amd64 --kind duckdb --version "$revision" --output ../dist
+          python deploy/package-go.py --binary discord-bot.exe \
+            --target windows-amd64 --kind duckdb --version "$revision" --output dist
       - uses: actions/upload-artifact@v4
         with:
           name: packages-${{ matrix.target }}

@@ -14,7 +14,7 @@
 
 ## 每隻切換
 
-1. 先取得相同核心 commit 的對應包，驗 SHA-256，記下 `readlink /opt/<service>/current`、unit 原本的路徑及實際環境檔。記下現行部署的 Git commit，並確認它支援 schema 010。從該應用分別保存 global 及已用 guild 的 `commands list`。
+1. 從各 Bot 自己的 repo 取得對應版本的發行包，驗 SHA-256，記下 `readlink /opt/<service>/current`、unit 原本的路徑及實際環境檔。記下現行部署的 Git commit，並確認它支援 schema 010。從該應用分別保存 global 及已用 guild 的 `commands list`。
 2. 在測試伺服器驗六個指令、一般成員 `/usage`、兩種要保留順序的追問和八則獨立請求。用相同模型、提示和設定，先比對原版與新版的單工結果。不要使用正式 token 同時啟動兩套程序。
 3. 停舊版並確認服務已停止。備份原資料庫、環境檔、JSON、人設、unit 和 spool。若 PG 版本已齊，不執行 db migrate。執行 `db replay-journal` 讓所有已收事件落盤，再看唯讀預檢報表。仍有 `queued`、`ready` 或 `sending` 時保留，由原狀態恢復。
 4. 按每隻的 [Ubuntu 手冊](ubuntu.md)安裝 unit、切換 `current`，設 `BOT_MAX_CONCURRENT_TURNS=2` 並啟動。用 `systemctl status`、`journalctl` 以及 `systemctl show <service> -p MemoryCurrent -p MemoryPeak -p CPUUsageNSec` 記錄尖峰。逐步試 4 和 8，對照相同流量下的入庫至開始時間、送達、逾時和 429。若有 OOM、持續 swap、配額或送達惡化，降回上一個穩定值。

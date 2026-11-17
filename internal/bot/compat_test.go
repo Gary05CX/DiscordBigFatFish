@@ -19,38 +19,37 @@ import (
 )
 
 func TestCatalogContract(t *testing.T) {
-	for profile, p := range profiles {
-		t.Run(profile, func(t *testing.T) {
-			for _, global := range []bool{false, true} {
-				var defs []map[string]any
-				require(t, decode([]byte(compactJSON(catalog(p, global))), &defs, false))
-				if len(defs) != 6 {
-					t.Fatal(defs)
-				}
-				m := map[string]map[string]any{}
-				for _, d := range defs {
-					m[d["name"].(string)] = d
-					_, ctx := d["contexts"]
-					if ctx != global {
-						t.Fatal(d)
-					}
-				}
-				for _, name := range []string{"install", "uninstall"} {
-					if m[name]["default_member_permissions"] != "16" {
-						t.Fatal(m[name])
-					}
-				}
-				for _, name := range []string{"usage", "remember"} {
-					v, ok := m[name]["default_member_permissions"]
-					if !ok || v != nil {
-						t.Fatal(m[name])
-					}
-				}
-				if global && compactJSON(m["remember"]["contexts"]) != "[0,1]" {
-					t.Fatal(m["remember"])
-				}
+	for _, global := range []bool{false, true} {
+		var defs []map[string]any
+		require(t, decode([]byte(compactJSON(catalog(global))), &defs, false))
+		if len(defs) != 6 {
+			t.Fatal(defs)
+		}
+		m := map[string]map[string]any{}
+		for _, d := range defs {
+			m[d["name"].(string)] = d
+			_, ctx := d["contexts"]
+			if ctx != global {
+				t.Fatal(d)
 			}
-		})
+		}
+		for _, name := range []string{"install", "uninstall"} {
+			if m[name]["default_member_permissions"] != "16" {
+				t.Fatal(m[name])
+			}
+		}
+		for _, name := range []string{"usage", "remember"} {
+			v, ok := m[name]["default_member_permissions"]
+			if !ok || v != nil {
+				t.Fatal(m[name])
+			}
+		}
+		if global && compactJSON(m["remember"]["contexts"]) != "[0,1]" {
+			t.Fatal(m["remember"])
+		}
+		if _, hasQ := m["q"]; hasQ {
+			t.Fatal(defs)
+		}
 	}
 }
 
@@ -91,7 +90,7 @@ func TestCommandDeleteIsScopedAndExplicit(t *testing.T) {
 	var decoded discord.UnmarshalApplicationCommand
 	require(t, decode([]byte(compactJSON(Fields{"name": "obsolete", "id": id, "application_id": app.String(), "guild_id": guildID, "type": 1, "version": id})), &decoded, false))
 	f := &fakeCommands{app: app, existing: []discord.ApplicationCommand{decoded.ApplicationCommand}}
-	menu := catalog(profiles["kurone"], false)
+	menu := catalog(false)
 	target := cliScope{guildID: guildID}
 	var out bytes.Buffer
 	require(t, operateCommands(ctx, f, Credentials{ApplicationID: app.String()}, target, "deploy", "", false, menu, &out))

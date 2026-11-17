@@ -90,10 +90,10 @@ func readProfile(env Environment) (string, error) {
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
 			return "", errors.New("cannot read bot-profile")
 		}
-		id = first(strings.TrimSpace(string(value)), "bigfatfish")
+		id = first(strings.TrimSpace(string(value)), profileID)
 	}
-	if _, ok := profiles[id]; !ok {
-		return "", errors.New("Set a valid BOT_PROFILE or bot-profile file")
+	if id != profileID {
+		return "", fmt.Errorf("Set BOT_PROFILE or bot-profile to %s", profileID)
 	}
 	return id, nil
 }
@@ -177,13 +177,12 @@ func commandsCLI(ctx context.Context, env Environment, args []string, out io.Wri
 	if op == "delete" && !snowflakePattern.MatchString(id) {
 		return errors.New("set a valid --id from commands list")
 	}
-	profile, err := readProfile(env)
-	if err != nil {
+	if _, err := readProfile(env); err != nil {
 		return err
 	}
-	cmds := catalog(profiles[profile], target.global)
+	cmds := catalog(target.global)
 	if preview {
-		_, err = fmt.Fprintln(out, compactJSON(Fields{"scope": *scope, "commands": cmds}))
+		_, err := fmt.Fprintln(out, compactJSON(Fields{"scope": *scope, "commands": cmds}))
 		return err
 	}
 	c, err := credentials(env)

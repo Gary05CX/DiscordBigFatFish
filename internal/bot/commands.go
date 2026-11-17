@@ -16,7 +16,7 @@ import (
 	"github.com/disgoorg/omit"
 )
 
-func catalog(profile botProfile, global bool) []discord.ApplicationCommandCreate {
+func catalog(global bool) []discord.ApplicationCommandCreate {
 	makeCommand := func(name, description string) discord.SlashCommandCreate {
 		c := discord.SlashCommandCreate{Name: name, Description: description}
 		if global {
@@ -37,7 +37,7 @@ func catalog(profile botProfile, global bool) []discord.ApplicationCommandCreate
 	remember.Options = []discord.ApplicationCommandOption{discord.ApplicationCommandOptionString{
 		Name: "content", Description: "要保存的參考資料，最多 6000 字元", Required: true, MinLength: ptr(1), MaxLength: ptr(6000),
 	}}
-	usage := makeCommand("usage", profile.UsageDescription)
+	usage := makeCommand("usage", usageDescription)
 	usage.DefaultMemberPermissions = omit.NewNilPtr[discord.Permissions]()
 	return []discord.ApplicationCommandCreate{install, uninstall, remember,
 		makeCommand("help", "查看 Bot 簡介與使用方式"), makeCommand("author", "查看作者網站"), usage}
@@ -313,7 +313,7 @@ func (a *application) command(ctx context.Context, w interactionWork) error {
 			}
 		}
 	case "help":
-		r = result("succeeded", "help_returned", profiles[a.cfg.Profile].Help)
+		r = result("succeeded", "help_returned", profileHelp)
 	case "author":
 		r = result("succeeded", "author_returned", "https://gary05cx.com/")
 	default:

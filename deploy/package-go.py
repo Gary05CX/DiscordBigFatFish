@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package one bot checkout with a prebuilt, versioned shared Go binary."""
+"""Package this bot's files with its prebuilt Go binary."""
 
 import argparse
 import hashlib
@@ -10,7 +10,6 @@ import zipfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile-tree", type=Path, required=True)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--target", required=True, choices=[
         "linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64", "windows-amd64",
@@ -21,10 +20,10 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", args.version):
         parser.error("invalid version")
-    profile = (args.profile_tree / "bot-profile").read_text().strip()
-    if profile not in {"bigfatfish", "kurone", "sennchan"}:
-        parser.error("invalid bot-profile in the selected checkout")
-    core = Path(__file__).resolve().parent.parent
+    root = Path(__file__).resolve().parent.parent
+    profile = (root / "bot-profile").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[a-z][a-z0-9]*", profile):
+        parser.error("invalid bot-profile")
     package = f"discord{profile}-{args.version}-{args.target}-{args.kind}"
     args.output.mkdir(parents=True, exist_ok=True)
     archive = args.output / f"{package}.zip"
@@ -38,11 +37,11 @@ def main():
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as release:
         release.write(args.binary, f"{package}/bin/{binary_name}")
         for name in included:
-            release.write(args.profile_tree / name, f"{package}/{name}")
-        release.write(core / "deploy/postgres-preflight.sql", f"{package}/sql/postgres-preflight.sql")
-        release.write(core / "docs/database-versions.md", f"{package}/docs/database-versions.md")
+            release.write(root / name, f"{package}/{name}")
+        release.write(root / "deploy/postgres-preflight.sql", f"{package}/sql/postgres-preflight.sql")
+        release.write(root / "docs/database-versions.md", f"{package}/docs/database-versions.md")
         for backend in ("migrations", "duckdb"):
-            for sql in sorted((core / "sql" / backend).glob("*.sql")):
+            for sql in sorted((root / "sql" / backend).glob("*.sql")):
                 release.write(sql, f"{package}/sql/{backend}/{sql.name}")
     digest = hashlib.sha256()
     with archive.open("rb") as data:
