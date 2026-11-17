@@ -13,10 +13,12 @@ bot的回答不會附有任何思考，來源；但必須留在數據庫。
 
 Bot對於每一條用戶的發問可以選擇是否要回答，如果被mention，則必須回覆。
 
-Discord機器人的具體架構請參考https://github.com/Adi-1210/Primostar_Calculator,使用TypeScript+bun+PostgreSQL。
+Discord 機器人使用 Go／Disgo。共用核心在 DiscordBigFatFish，保留 PostgreSQL 與 DuckDB。TypeScript／Bun 版供相容驗證與回滾。
 必須附上`systemd.service`，以及安裝在ubuntu上的說明。
 
 請你預留好分別給llm以及embedding的`BASE_URL`, `API_KEY`, `MODEL`, `EFFORT`.
 
 另外，對於網上搜查的部分，請你參考一下Hermes Agent的搜尋網路功能，用自架等避免使用會產生費用的方式。
 對於讀取圖片能力，請你也是做一個本地開銷不大的就可以了。
+
+部署限制：不可 SSH 到使用者提供的 100.83.136.52，也不可代為修改該主機。正式主機的備份、資料庫寫入、Discord 指令註冊、服務變更與回滾由使用者執行。只可使用已授權的唯讀 psql 進行資料庫檢查；公開文件使用範例位址。
