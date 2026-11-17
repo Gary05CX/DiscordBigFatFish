@@ -1,7 +1,7 @@
-// Package assets exposes the schema shared by the Go and Bun releases.
+// Package assets exposes the embedded database migrations.
 package assets
 
 import "embed"
 
-//go:embed src/db/migrations/*.sql src/db/duckdb/*.sql
+//go:embed sql/migrations/*.sql sql/duckdb/*.sql
 var Migrations embed.FS

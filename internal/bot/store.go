@@ -100,9 +100,9 @@ func (s *Store) dialect(q string) string {
 }
 func (s *Store) versions() ([]fs.DirEntry, error) {
 	if s.duck {
-		return fs.ReadDir(assets.Migrations, "src/db/duckdb")
+		return fs.ReadDir(assets.Migrations, "sql/duckdb")
 	}
-	return fs.ReadDir(assets.Migrations, "src/db/migrations")
+	return fs.ReadDir(assets.Migrations, "sql/migrations")
 }
 func validVersions(applied []int, latest int) error {
 	for i, v := range applied {
@@ -158,9 +158,9 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := validVersions(applied, len(files)); err != nil {
 			return err
 		}
-		dir := "src/db/migrations/"
+		dir := "sql/migrations/"
 		if s.duck {
-			dir = "src/db/duckdb/"
+			dir = "sql/duckdb/"
 		}
 		for i := len(applied); i < len(files); i++ {
 			p := dir + files[i].Name()

@@ -13,7 +13,7 @@ bot的回答不會附有任何思考，來源；但必須留在數據庫。
 
 Bot對於每一條用戶的發問可以選擇是否要回答，如果被mention，則必須回覆。
 
-Discord 機器人使用 Go／Disgo。共用核心在 DiscordBigFatFish，保留 PostgreSQL 與 DuckDB。TypeScript／Bun 版供相容驗證與回滾。
+Discord 機器人使用 Go／Disgo。共用核心在 DiscordBigFatFish，保留 PostgreSQL 與 DuckDB。歷史版由 Git 取得。
 必須附上`systemd.service`，以及安裝在ubuntu上的說明。
 
 請你預留好分別給llm以及embedding的`BASE_URL`, `API_KEY`, `MODEL`, `EFFORT`.

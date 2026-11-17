@@ -95,8 +95,8 @@ type CommandResult struct {
 	Installation *Installation `json:"installation,omitempty"`
 }
 
-// Entry is the on-disk Bun journal contract. Optional and null fields retain
-// their meaning when either runtime replays an event from the other.
+// Entry is the on-disk journal format. Keep optional and null fields
+// compatible with records written by previous releases.
 type Entry struct {
 	DependencyID  string         `json:"replyDependencyId,omitempty"`
 	Kind          string         `json:"kind"`

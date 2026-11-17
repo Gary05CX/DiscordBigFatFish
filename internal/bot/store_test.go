@@ -214,7 +214,7 @@ func TestPostgresVersion007Upgrade(t *testing.T) {
 	files, err := s.versions()
 	require(t, err)
 	for i, file := range files[:7] {
-		filename := "src/db/migrations/" + file.Name()
+		filename := "sql/migrations/" + file.Name()
 		path := filepath.Join("..", "..", filename)
 		q, err := os.ReadFile(path)
 		require(t, err)

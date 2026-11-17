@@ -33,7 +33,7 @@ def main():
         "bot-profile", "config.example.json", ".env.example", "systemPrompt.md",
         "system18Prompt.md", "filterSystemPrompt.md", "README.md",
         "docs/configuration.md", "docs/ubuntu.md",
-        "deploy/systemd.service", "deploy/systemd.bun.service",
+        "deploy/systemd.service",
     ]
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as release:
         release.write(args.binary, f"{package}/bin/{binary_name}")
@@ -42,11 +42,13 @@ def main():
         release.write(core / "deploy/postgres-preflight.sql", f"{package}/sql/postgres-preflight.sql")
         release.write(core / "docs/database-versions.md", f"{package}/docs/database-versions.md")
         for backend in ("migrations", "duckdb"):
-            for sql in sorted((core / "src/db" / backend).glob("*.sql")):
+            for sql in sorted((core / "sql" / backend).glob("*.sql")):
                 release.write(sql, f"{package}/sql/{backend}/{sql.name}")
+    digest = hashlib.sha256()
     with archive.open("rb") as data:
-        digest = hashlib.file_digest(data, "sha256").hexdigest()
-    archive.with_suffix(".zip.sha256").write_text(f"{digest}  {archive.name}\n", encoding="ascii")
+        while block := data.read(1024 * 1024):
+            digest.update(block)
+    archive.with_suffix(".zip.sha256").write_text(f"{digest.hexdigest()}  {archive.name}\n", encoding="ascii")
 
 
 if __name__ == "__main__":

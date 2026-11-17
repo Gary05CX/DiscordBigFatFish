@@ -2,10 +2,10 @@ package bot
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"os"
-	osexec "os/exec"
 	"reflect"
-	"strings"
 	"testing"
 )
 
@@ -15,9 +15,9 @@ type modelStep struct {
 }
 
 type modelCall struct {
-	Stage  string `json:"stage"`
-	System string `json:"system"`
-	Input  Fields `json:"input"`
+	Stage        string `json:"stage"`
+	SystemSHA256 string `json:"systemSHA256"`
+	Input        Fields `json:"input"`
 }
 
 type conversationFixture struct {
@@ -47,7 +47,7 @@ func (m *fixtureModel) ask(_ context.Context, stage string, p Prompt, validate f
 	if i >= len(m.steps) || stage != m.steps[i].Stage {
 		m.t.Fatalf("unexpected model stage %q at call %d", stage, i)
 	}
-	call := modelCall{Stage: stage, System: p[0].Content}
+	call := modelCall{Stage: stage, SystemSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(p[0].Content)))}
 	require(m.t, decode([]byte(p[1].Content), &call.Input, false))
 	m.result.Calls = append(m.result.Calls, call)
 	value := m.steps[i].Value
@@ -57,10 +57,7 @@ func (m *fixtureModel) ask(_ context.Context, stage string, p Prompt, validate f
 	return value, nil
 }
 
-func TestBunConversationParity(t *testing.T) {
-	if os.Getenv("DISCORD_GO_TEST_BUN") != "1" {
-		t.Skip("set DISCORD_GO_TEST_BUN=1 with Bun dependencies installed")
-	}
+func TestConversationContract(t *testing.T) {
 	input := conversationInput{
 		Current: contextMessage{ID: "600", ReferenceID: ptr("500"), AuthorID: "40", Author: "小魚",
 			Role: "user", Text: "你知唔知今日點樣？", ImageText: "附圖文字", AttachmentCount: 1},
@@ -80,42 +77,21 @@ func TestBunConversationParity(t *testing.T) {
 			{"draft", Fields{"search_query": "香港天氣"}}, {"search_gate", Fields{"public": false}}, {"answer", answer},
 		}},
 	}
-	bun := osexec.Command("bun", "-e", `
-import { Conversation, loadPrompts } from './src/ai/conversation.ts';
-const cases = await Bun.stdin.json();
-const prompts = await loadPrompts();
-const results = [];
-for (const c of cases) {
-  const calls = [], events = [];
-  const model = { async json(stage, messages, schema) {
-    const step = c.steps[calls.length];
-    if (step?.stage !== stage) throw new Error("Unexpected stage: " + stage);
-    calls.push({ stage, system: messages[0].content, input: JSON.parse(messages[1].content) });
-    return schema.parse(step.value);
-  } };
-  const search = c.search ? () => { throw new Error("Private search must be blocked"); } : undefined;
-  const turn = { trigger: c.trigger, scope: { adult: c.adult }, message: { isBot: false } };
-  const result = await new Conversation(model, prompts, search).run(turn, c.input,
-    async (event) => { events.push(event); }, async () => {});
-  results.push({ calls, events, ...result });
-}
-console.log(JSON.stringify(results));
-`)
-	bun.Dir = "../.."
-	bun.Stdin = strings.NewReader(compactJSON(cases))
-	raw, err := bun.CombinedOutput()
-	if err != nil {
-		t.Fatalf("Bun fixtures: %v\n%s", err, raw)
-	}
+	// Expected calls and outcomes were recorded from the previous runtime with an
+	// isolated persona. This covers the contract without installing that runtime.
+	raw, err := os.ReadFile("testdata/conversation.json")
+	require(t, err)
 	var expected []conversationResult
 	require(t, decode(raw, &expected, false))
-	p := prompts{}
-	for path, dest := range map[string]*string{"systemPrompt.md": &p.General, "system18Prompt.md": &p.Adult, "filterSystemPrompt.md": &p.Filter} {
-		data, err := os.ReadFile("../../" + path)
-		require(t, err)
-		*dest = string(data)
+	if len(expected) != len(cases) {
+		t.Fatalf("expected %d recorded cases, got %d", len(cases), len(expected))
 	}
-	p.Refusal = refusalText.FindStringSubmatch(p.Filter)[1]
+	p := prompts{
+		General: "你是測試 Bot。",
+		Adult:   "這是測試成人頻道人設。",
+		Filter:  "這是測試審查提示。",
+		Refusal: "這個要求無法處理。",
+	}
 	for i, tc := range cases {
 		t.Run(tc.Name, func(t *testing.T) {
 			actual := conversationResult{}
@@ -131,7 +107,7 @@ console.log(JSON.stringify(results));
 			require(t, err)
 			actual.Outcome, actual.Reply = result.State, result.Reply
 			if !reflect.DeepEqual(expected[i], actual) {
-				t.Fatalf("Bun and Go differ\nBun: %s\n Go: %s", compactJSON(expected[i]), compactJSON(actual))
+				t.Fatalf("conversation differs from the recorded result\nwant: %s\n got: %s", compactJSON(expected[i]), compactJSON(actual))
 			}
 		})
 	}

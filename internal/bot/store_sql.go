@@ -1,6 +1,6 @@
 package bot
 
-// Queries share the Bun schema. Only dialect-specific casts, locking and
+// PostgreSQL and DuckDB queries share the persisted schema. Only dialect-specific casts, locking and
 // vector expressions are substituted by the Store.
 const (
 	qObserve = `INSERT INTO channels (id, guild_id, adult, observed_at)

@@ -86,7 +86,7 @@ func indices(o Fields) ([]int, bool) {
 		}
 		n, e := number.Int64()
 		if e != nil {
-			// JSON numbers such as 1.0 are integers under the Bun validator.
+			// Accept whole JSON numbers even when written with decimal notation.
 			v, e := number.Float64()
 			if e != nil || v != float64(int64(v)) {
 				return nil, false

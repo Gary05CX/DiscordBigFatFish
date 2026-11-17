@@ -26,4 +26,4 @@ psql -X -h db.example.internal -p 5432 -U bot_role -d bot_db \
 
 例如從 `007` 升級時，發行包的 `sql/migrations/` 已包含 `008-manual-memory.sql`、`009-dm-memory.sql`、`010-model-routes.sql`。停服務與備份後，以相同資料庫設定執行 `discord-bot db migrate`。CLI 在交易內取得鎖，依序執行 SQL 並記錄版本，遇到錯誤整筆交易回滾。先在還原的副本驗證，再處理正式資料庫。回查版本與待處理數，確認沒有因切換遺漏訊息。
 
-DuckDB 用 `SELECT version FROM bot_migrations ORDER BY version;` 確認為 `1`。新檔會自動載入 `sql/duckdb/001-initial.sql`，既有檔直接讀取。用同一引擎版本驗證備份，停止程序後備份 `.duckdb` 及如有的 `.wal`，並保存 inbox 和設定。回滾使用理解現有資料格式的 Bun release。
+DuckDB 用 `SELECT version FROM bot_migrations ORDER BY version;` 確認為 `1`。新檔會自動載入 `sql/duckdb/001-initial.sql`，既有檔直接讀取。用同一引擎版本驗證備份，停止程序後備份 `.duckdb` 及如有的 `.wal`，並保存 inbox 和設定。從 Git 回滾時，先驗證目標版本可讀取現有資料庫與 spool。

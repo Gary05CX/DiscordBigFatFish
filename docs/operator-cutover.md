@@ -14,15 +14,15 @@
 
 ## 每隻切換
 
-1. 先取得相同核心 commit 的對應包，驗 SHA-256，記下 `readlink /opt/<service>/current`、unit 原本的路徑及實際環境檔。保留現行 Bun release，並確認它支援 schema 010。從該應用分別保存 global 及已用 guild 的 `commands list`。
-2. 在測試伺服器驗六個指令、一般成員 `/usage`、兩種要保留順序的追問和八則獨立請求。用相同模型、提示和設定，先比對 Bun 單工和 Go 單工。不要使用正式 token 同時啟動兩套程序。
+1. 先取得相同核心 commit 的對應包，驗 SHA-256，記下 `readlink /opt/<service>/current`、unit 原本的路徑及實際環境檔。記下現行部署的 Git commit，並確認它支援 schema 010。從該應用分別保存 global 及已用 guild 的 `commands list`。
+2. 在測試伺服器驗六個指令、一般成員 `/usage`、兩種要保留順序的追問和八則獨立請求。用相同模型、提示和設定，先比對原版與新版的單工結果。不要使用正式 token 同時啟動兩套程序。
 3. 停舊版並確認服務已停止。備份原資料庫、環境檔、JSON、人設、unit 和 spool。若 PG 版本已齊，不執行 db migrate。執行 `db replay-journal` 讓所有已收事件落盤，再看唯讀預檢報表。仍有 `queued`、`ready` 或 `sending` 時保留，由原狀態恢復。
 4. 按每隻的 [Ubuntu 手冊](ubuntu.md)安裝 unit、切換 `current`，設 `BOT_MAX_CONCURRENT_TURNS=2` 並啟動。用 `systemctl status`、`journalctl` 以及 `systemctl show <service> -p MemoryCurrent -p MemoryPeak -p CPUUsageNSec` 記錄尖峰。逐步試 4 和 8，對照相同流量下的入庫至開始時間、送達、逾時和 429。若有 OOM、持續 swap、配額或送達惡化，降回上一個穩定值。
-5. 回滾時停 Go，重播事件，切回原本 Bun 的 `current` 和 unit。兩版共用已驗證相容的資料庫與 spool。切換後的新資料保留，只有資料受損時才按備份還原程序操作。曾變更 Discord 註冊時，按先前清單核對後逐條恢復。未變更的註冊可直接沿用。
+5. 回滾時停 Go，重播事件，從 Git 取出先前的部署 commit，驗證資料庫與 spool 後切回該版本的 `current` 和 unit。切換後的新資料保留，只有資料受損時才按備份還原程序操作。曾變更 Discord 註冊時，按先前清單核對後逐條恢復。未變更的註冊可直接沿用。
 
 ## 同主機量測
 
-先用測試 token 和測試頻道跑 Bun 單工，再分別以 Go 的 `1`、`2`、`4`、`8` 各跑一輪。使用相同模型路線、提示、附件設定、獨立真人請求數和抵達節奏。每輪用不同時間窗。先量單隻，再在三隻同開時重測。記錄每隻服務及主機的總 RAM、峰值 RAM、CPU 差值和 swap。Go 單工的常駐 RAM 應低於 Bun。再比較排隊和送達延遲、429、錯誤數及 OOM，決定上線值。
+先在測試頻道記錄原版的單工基準，再分別以 Go 的 `1`、`2`、`4`、`8` 各跑一輪。使用相同模型路線、提示、附件設定、獨立真人請求數和抵達節奏。每輪用不同時間窗。先量單隻，再在三隻同開時重測。記錄每隻服務及主機的總 RAM、峰值 RAM、CPU 差值和 swap。比較兩版單工時的常駐 RAM。再比較排隊和送達延遲、429、錯誤數及 OOM，決定上線值。
 
 以下查詢使用既有稽核，可在各 PostgreSQL 資料庫量測，不新增資料表。連線後用 `\set start_utc '2026-11-17T10:00:00Z'` 和 `\set end_utc '2026-11-17T10:10:00Z'` 換成實際 UTC 時間窗。待該輪所有請求結束再執行。
 

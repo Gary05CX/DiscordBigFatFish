@@ -6,9 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
-	osexec "os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -187,92 +185,33 @@ func TestPublicReplyAndLanguageContract(t *testing.T) {
 	}
 }
 
-func TestLegacyBunDataAndSpoolBothDirections(t *testing.T) {
-	if os.Getenv("DISCORD_GO_TEST_BUN") != "1" {
-		t.Skip("set DISCORD_GO_TEST_BUN=1 with Bun dependencies installed")
+func TestReplayLegacySpool(t *testing.T) {
+	entries, err := os.ReadDir("testdata/legacy-spool")
+	require(t, err)
+	if len(entries) != 1 {
+		t.Fatalf("expected one legacy journal record, got %d", len(entries))
 	}
-	for _, driver := range []string{"duckdb", "postgres"} {
-		t.Run(driver, func(t *testing.T) { compareLegacyStores(t, driver) })
-	}
-}
+	name := entries[0].Name()
+	data, err := os.ReadFile(filepath.Join("testdata/legacy-spool", name))
+	require(t, err)
 
-func compareLegacyStores(t *testing.T, driver string) {
-	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-	defer cancel()
-	cfg := fixtureDatabaseConfig(t, driver)
-	spool := filepath.Join(t.TempDir(), "inbox")
-	bunEnv := []string{
-		"DATABASE_DRIVER=" + driver, "SPOOL_DIR=" + spool, "DUCKDB_PATH=" + cfg.Path,
-	}
-	bunURL := cfg.URL
-	if driver == "postgres" {
-		target, err := url.Parse(bunURL)
-		require(t, err)
-		query := target.Query()
-		if host := query.Get("host"); strings.HasPrefix(host, "/") {
-			bunEnv = append(bunEnv, "PGHOST="+host, "PGPORT="+query.Get("port"), "PGUSER="+target.User.Username())
-			target.Host, target.User = "", nil
-			query.Del("host")
-			query.Del("port")
-			target.RawQuery = query.Encode()
-			bunURL = target.String()
-		}
-	}
-	bunEnv = append(bunEnv, "DATABASE_URL="+bunURL)
-	runBun := func(args ...string) {
-		t.Helper()
-		cmd := osexec.CommandContext(ctx, "bun", args...)
-		cmd.Dir = "../.."
-		cmd.Env = append(os.Environ(), bunEnv...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("Bun: %v\n%s", err, out)
-		}
-	}
-	probe, err := openStore(cfg)
-	if err != nil && strings.Contains(err.Error(), "PostgreSQL-only") {
-		t.Skip("postgresonly build")
-	}
-	require(t, err)
-	require(t, probe.db.Close())
-	runBun("scripts/migrate.ts")
-	// Use the actual Bun writer to make an unread journal entry.
-	fromBun := nextTestID(8)
-	script := `import { Journal } from './src/logging/journal.ts';
-const j=new Journal(process.env.SPOOL_DIR, async()=>{}); await j.initialize();
-const at=new Date().toISOString(), id='` + fromBun + `';
-const channel={guildId:'` + guildID + `',channelId:'` + roomID + `',adult:false,observedAt:at};
-const message={id,authorId:'` + userID + `',author:'測試',role:'user',text:'Bun 對話',createdAt:at,referenceId:null,attachments:[]};
-await j.append({kind:'incoming',channel,messageId:id,message,trigger:'mention'});`
-	runBun("-e", script)
-	s, err := openStore(cfg)
-	require(t, err)
-	require(t, s.verify(ctx))
-	j, err := openJournal(spool, s.apply)
-	require(t, err)
-	require(t, j.flush(ctx))
-	var count int
-	require(t, s.db.QueryRow("SELECT count(*) FROM channels WHERE id=$1", roomID).Scan(&count))
-	if count != 1 {
-		t.Fatal(count)
-	}
-	if testQueueState(t, s, fromBun) != "queued" {
-		t.Fatal("Go did not queue the Bun interaction")
-	}
-	other := nextTestID(7)
-	fromGo := nextTestID(9)
-	require(t, j.append(Entry{Kind: "incoming", Channel: ptr(fixtureObservation(other)), MessageID: fromGo, Trigger: "mention",
-		Message: &Message{ID: fromGo, AuthorID: userID, Author: "測試", Role: "user", Text: "Go 對話", CreatedAt: nowISO(), Attachments: []Attachment{}}}))
-	require(t, j.close())
-	require(t, s.db.Close())
-	runBun("scripts/replay-journal.ts")
-	s, err = openStore(cfg)
-	require(t, err)
-	defer s.db.Close()
-	require(t, s.db.QueryRow("SELECT count(*) FROM channels WHERE id=$1", other).Scan(&count))
-	if count != 1 {
-		t.Fatal("Bun did not replay the Go entry")
-	}
-	if testQueueState(t, s, fromGo) != "queued" {
-		t.Fatal("Bun did not queue the Go interaction")
+	for _, driver := range []string{"duckdb", "postgres"} {
+		t.Run(driver, func(t *testing.T) {
+			s := fixtureDB(t, driver, true)
+			spool := t.TempDir()
+			require(t, os.WriteFile(filepath.Join(spool, name), data, 0600))
+			j, err := openJournal(spool, s.apply)
+			require(t, err)
+			t.Cleanup(func() { require(t, j.close()) })
+			require(t, j.flush(t.Context()))
+
+			var state, content string
+			require(t, s.db.QueryRowContext(t.Context(), `
+				SELECT t.state, m.content FROM turns t JOIN messages m ON m.id = t.id
+				WHERE t.id = $1 AND t.channel_id = $2`, nextTestID(8), roomID).Scan(&state, &content))
+			if state != "queued" || content != "原有待處理訊息" {
+				t.Fatalf("unexpected replayed turn: %q, %q", state, content)
+			}
+		})
 	}
 }
