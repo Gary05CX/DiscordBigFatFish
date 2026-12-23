@@ -10,8 +10,9 @@ import (
 type chatDiscord interface {
 	inspect(context.Context, Scope) (*Observation, error)
 	history(context.Context, string, string, int) ([]Message, error)
-	send(context.Context, string, string, string) (Message, error)
-	edit(context.Context, string, string, string) (Message, error)
+	canAttachFiles(context.Context, Scope) bool
+	send(context.Context, string, string, channelReply) (Message, error)
+	edit(context.Context, string, string, channelReply) (Message, error)
 	findThinking(context.Context, string, string, time.Time) (string, error)
 	discardThinking(context.Context, string, string) (bool, error)
 }
@@ -120,7 +121,7 @@ func (w *turnWorker) generate(ctx context.Context, t Turn) error {
 		return w.conversation.run(ctx, t, input, record, guard, onReply)
 	}
 	result, err := run()
-	event := Entry{Kind: "finish", TurnID: t.ID, Outcome: result.State, Reply: result.Reply}
+	event := Entry{Kind: "finish", TurnID: t.ID, Outcome: result.State, Reply: result.Reply, StickerID: result.Sticker}
 	if err != nil {
 		var journal *journalError
 		if errors.As(err, &journal) || ctx.Err() != nil {
@@ -137,6 +138,19 @@ func (w *turnWorker) generate(ctx context.Context, t Turn) error {
 		event.Outcome = "failed"
 		if !errors.Is(err, errScopeChanged) && (t.direct() || acknowledged) {
 			event.Reply = ptr(temporaryError)
+			if w.conversation.stickers != nil {
+				sticker, pickErr := w.conversation.stickers.choose(ctx, temporaryError, stickerModeSpecial, record, guard)
+				if pickErr != nil {
+					if ctx.Err() != nil {
+						return pickErr
+					}
+					if auditErr := record(Audit{Stage: "sticker", Outcome: "failed", Data: Fields{"reason": pickErr.Error()}}); auditErr != nil {
+						return auditErr
+					}
+				} else {
+					event.StickerID = sticker
+				}
+			}
 		}
 		event.Data = Fields{"reason": reason}
 	}
@@ -150,7 +164,7 @@ func (w *turnWorker) show(ctx context.Context, t Turn) (bool, error) {
 	if err := w.journal.commit(ctx, e); err != nil {
 		return false, err
 	}
-	m, err := w.discord.send(ctx, t.Scope.ChannelID, t.ID, thinkingText)
+	m, err := w.discord.send(ctx, t.Scope.ChannelID, t.ID, channelReply{Text: thinkingText})
 	if err != nil {
 		var rejected *rejectedDelivery
 		e.Outcome = "uncertain"
@@ -237,9 +251,10 @@ func (w *turnWorker) deliver(ctx context.Context, t Turn) (retry time.Duration, 
 	if !ok || (thinking == "" && (expired(&started) || nonceExpired())) {
 		return fail("scope_or_nonce_changed_before_send", nil)
 	}
+	delivery := w.deliveryReply(ctx, t)
 	var m Message
 	if thinking == "" {
-		m, err = w.discord.send(ctx, t.Scope.ChannelID, t.ID, *t.Reply)
+		m, err = w.discord.send(ctx, t.Scope.ChannelID, t.ID, delivery)
 		if err == nil && t.ThinkingStarted != nil && m.Text == thinkingText {
 			thinking = m.ID
 			if err := w.journal.commit(ctx, Entry{Kind: "thinking", TurnID: t.ID, Outcome: "posted", MessageID: thinking}); err != nil {
@@ -252,7 +267,7 @@ func (w *turnWorker) deliver(ctx context.Context, t Turn) (retry time.Duration, 
 		}
 	}
 	if err == nil && thinking != "" {
-		m, err = w.discord.edit(ctx, t.Scope.ChannelID, thinking, *t.Reply)
+		m, err = w.discord.edit(ctx, t.Scope.ChannelID, thinking, delivery)
 	}
 	if err != nil {
 		if ctx.Err() != nil {
@@ -274,7 +289,31 @@ func (w *turnWorker) deliver(ctx context.Context, t Turn) (retry time.Duration, 
 		}
 		return 150 * time.Millisecond, record(Audit{Stage: stage, Outcome: "uncertain", Data: Fields{"attempts": attempt}})
 	}
-	return 0, w.journal.commit(ctx, Entry{Kind: "delivery", TurnID: t.ID, Outcome: "sent", Message: &m})
+	stickerAttached := messageDeliveredSticker(m, val(t.StickerID))
+	if stickerAttached {
+		if err := w.store.recordStickerUse(ctx, t.ID, t.Scope.ChannelID, *t.StickerID); err != nil {
+			return 0, err
+		}
+	}
+	data := Fields{"sticker": optional(val(t.StickerID)), "stickerAttached": stickerAttached}
+	return 0, w.journal.commit(ctx, Entry{Kind: "delivery", TurnID: t.ID, Outcome: "sent", Message: &m, Data: data})
+}
+
+func (w *turnWorker) deliveryReply(ctx context.Context, t Turn) channelReply {
+	reply := channelReply{Text: val(t.Reply)}
+	sticker := val(t.StickerID)
+	if sticker == "" {
+		return reply
+	}
+	cooling, err := w.store.stickerOnCooldown(ctx, t.Scope.ChannelID, sticker)
+	if err != nil || cooling {
+		return reply
+	}
+	if !w.discord.canAttachFiles(ctx, t.Scope) {
+		return reply
+	}
+	reply.Sticker = sticker
+	return reply
 }
 func (w *turnWorker) process(ctx context.Context, t Turn) error {
 	id := t.ID

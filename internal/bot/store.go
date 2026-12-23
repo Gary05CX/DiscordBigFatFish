@@ -332,10 +332,10 @@ func (s *Store) apply(ctx context.Context, id string, e Entry) error {
 			}
 			return s.audit(ctx, tx, id, e.TurnID, "", Audit{Stage: "thinking", Outcome: e.Outcome, Data: d})
 		case "finish":
-			if err := exec(ctx, tx, qFinish, e.Reply != nil, e.Outcome, e.Reply, e.TurnID); err != nil {
+			if err := exec(ctx, tx, qFinish, e.Reply != nil, e.Outcome, e.Reply, e.StickerID, e.TurnID); err != nil {
 				return err
 			}
-			return s.audit(ctx, tx, id, e.TurnID, "", Audit{Stage: "turn", Outcome: e.Outcome, Data: Fields{"reply": e.Reply, "detail": e.Data}})
+			return s.audit(ctx, tx, id, e.TurnID, "", Audit{Stage: "turn", Outcome: e.Outcome, Data: Fields{"reply": e.Reply, "sticker": e.StickerID, "detail": e.Data}})
 		case "delivery":
 			var response *string
 			if e.Message != nil {
@@ -579,7 +579,7 @@ func (s *Store) loadTurn(ctx context.Context, db dbQuery, id string) (Turn, erro
 	var created, observed time.Time
 	var after *time.Time
 	err := db.QueryRowContext(ctx, qTurn, id).Scan(&m.ID, &m.AuthorID, &m.Author, &m.Role, &m.Text, &created, &m.ReferenceID, &m.OCR, &m.Bot,
-		&t.Scope.ChannelID, &t.Scope.Epoch, &t.Scope.Adult, &t.Trigger, &t.State, &t.Reply,
+		&t.Scope.ChannelID, &t.Scope.Epoch, &t.Scope.Adult, &t.Trigger, &t.State, &t.Reply, &t.StickerID, &t.StickerRecorded,
 		&t.SendStarted, &t.Attempts, &t.ThinkingID, &t.ThinkingStarted, &t.Scope.GuildID, &observed, &after)
 	if err != nil {
 		return t, err
@@ -791,4 +791,32 @@ func (s *Store) search(ctx context.Context, t Turn, key string, vector []float64
 		return nil, err
 	}
 	return ms, s.attachments(ctx, s.db, ms)
+}
+
+func (s *Store) stickerOnCooldown(ctx context.Context, channelID, stickerID string) (bool, error) {
+	var cooling sql.NullBool
+	err := s.db.QueryRowContext(ctx, qStickerOnCooldown, channelID, stickerID).Scan(&cooling)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return cooling.Valid && cooling.Bool, nil
+}
+
+func (s *Store) recordStickerUse(ctx context.Context, turnID, channelID, stickerID string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var recorded bool
+		if err := tx.QueryRowContext(ctx, "SELECT sticker_cooldown_recorded FROM turns WHERE id = $1", turnID).Scan(&recorded); err != nil {
+			return err
+		}
+		if recorded {
+			return nil
+		}
+		if err := exec(ctx, tx, qStickerCooldown, channelID, stickerID); err != nil {
+			return err
+		}
+		return exec(ctx, tx, qStickerRecorded, turnID)
+	})
 }

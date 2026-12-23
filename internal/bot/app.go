@@ -312,7 +312,8 @@ func service(ctx context.Context, c config) error {
 	if c.OCR {
 		builder.ocr = &imageReader{sem: make(chan struct{}, 1), client: a.http}
 	}
-	conversation := &conversation{model: newModel(c, a.http), p: p, searchRoot: c.SearchURL, client: a.http}
+	model := newModel(c, a.http)
+	conversation := &conversation{model: model, p: p, stickers: newStickerChooser(model), searchRoot: c.SearchURL, client: a.http}
 	a.conversation = conversation
 	if a.embed != nil {
 		conversation.memory = builder

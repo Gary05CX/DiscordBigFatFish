@@ -147,6 +147,26 @@ func (d *discordAPI) inspect(ctx context.Context, s Scope) (*Observation, error)
 	}
 	return o, nil
 }
+func (d *discordAPI) canAttachFiles(ctx context.Context, s Scope) bool {
+	ch, err := d.channel(ctx, sid(s.ChannelID))
+	if err != nil {
+		return false
+	}
+	guild, ok := ch.(discord.GuildChannel)
+	if !ok {
+		return false
+	}
+	member, ok := d.client.Caches.Member(guild.GuildID(), d.client.ApplicationID)
+	if !ok {
+		m, err := d.client.Rest.GetMember(guild.GuildID(), d.client.ApplicationID, rest.WithCtx(ctx))
+		if err != nil {
+			return false
+		}
+		member = *m
+		d.client.Caches.AddMember(member)
+	}
+	return d.client.Caches.MemberPermissionsInChannel(guild, member).Has(discord.PermissionAttachFiles)
+}
 func (d *discordAPI) historyPage(ctx context.Context, ch, before string, limit int) ([]discord.Message, error) {
 	return d.client.Rest.GetMessages(sid(ch), 0, sid(before), 0, limit, rest.WithCtx(ctx))
 }
@@ -192,14 +212,31 @@ func rejected(err error) *rejectedDelivery {
 	}
 	return nil
 }
-func (d *discordAPI) send(ctx context.Context, ch, ref, text string) (Message, error) {
+func (d *discordAPI) send(ctx context.Context, ch, ref string, reply channelReply) (Message, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	m, err := d.client.Rest.CreateMessage(sid(ch), discord.MessageCreate{
-		Nonce: ref, EnforceNonce: true, Content: text, AllowedMentions: noMentions(),
-		MessageReference: &discord.MessageReference{MessageID: ptr(sid(ref)), FailIfNotExists: true},
-		Flags:            discord.MessageFlagSuppressEmbeds,
-	}, rest.WithCtx(ctx))
+	dispatch := func(withSticker bool) (*discord.Message, error) {
+		msg := discord.MessageCreate{
+			Nonce: ref, EnforceNonce: true, Content: reply.Text, AllowedMentions: noMentions(),
+			MessageReference: &discord.MessageReference{MessageID: ptr(sid(ref)), FailIfNotExists: true},
+			Flags:            discord.MessageFlagSuppressEmbeds,
+		}
+		if withSticker && reply.Sticker != "" {
+			file, err := openStickerFile(reply.Sticker)
+			if err != nil {
+				return nil, err
+			}
+			msg = discord.NewMessageCreate().WithContent(reply.Text).WithAllowedMentions(noMentions()).
+				WithFlags(discord.MessageFlagSuppressEmbeds).WithFiles(file)
+			msg.Nonce, msg.EnforceNonce = ref, true
+			msg.MessageReference = &discord.MessageReference{MessageID: ptr(sid(ref)), FailIfNotExists: true}
+		}
+		return d.client.Rest.CreateMessage(sid(ch), msg, rest.WithCtx(ctx))
+	}
+	m, err := dispatch(reply.Sticker != "")
+	if err != nil && reply.Sticker != "" && attachFallback(err) {
+		m, err = dispatch(false)
+	}
 	if err != nil {
 		if e := rejected(err); e != nil && e.code != "rate_limited" {
 			return Message{}, e
@@ -208,10 +245,24 @@ func (d *discordAPI) send(ctx context.Context, ch, ref, text string) (Message, e
 	}
 	return snapshot(*m, "assistant"), nil
 }
-func (d *discordAPI) edit(ctx context.Context, ch, id, text string) (Message, error) {
+func (d *discordAPI) edit(ctx context.Context, ch, id string, reply channelReply) (Message, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	m, err := d.client.Rest.UpdateMessage(sid(ch), sid(id), discord.NewMessageUpdate().WithContent(text).WithAllowedMentions(noMentions()), rest.WithCtx(ctx))
+	dispatch := func(withSticker bool) (*discord.Message, error) {
+		update := discord.NewMessageUpdate().WithContent(reply.Text).WithAllowedMentions(noMentions())
+		if withSticker && reply.Sticker != "" {
+			file, err := openStickerFile(reply.Sticker)
+			if err != nil {
+				return nil, err
+			}
+			update = update.WithFiles(file)
+		}
+		return d.client.Rest.UpdateMessage(sid(ch), sid(id), update, rest.WithCtx(ctx))
+	}
+	m, err := dispatch(reply.Sticker != "")
+	if err != nil && reply.Sticker != "" && attachFallback(err) {
+		m, err = dispatch(false)
+	}
 	if err != nil {
 		if e := rejected(err); e != nil && e.code != "rate_limited" {
 			return Message{}, e

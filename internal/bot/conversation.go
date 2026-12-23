@@ -111,8 +111,9 @@ func validateAnswer(sourced bool) func(Fields) bool {
 }
 
 type outcome struct {
-	State string
-	Reply *string
+	State   string
+	Reply   *string
+	Sticker *string
 }
 type modelAsker interface {
 	ask(context.Context, string, Prompt, func(Fields) bool, Record, func() error) (Fields, error)
@@ -120,6 +121,7 @@ type modelAsker interface {
 type conversation struct {
 	model      modelAsker
 	p          prompts
+	stickers   stickerPicker
 	memory     *contextBuilder
 	searchRoot string
 	client     *http.Client
@@ -175,7 +177,7 @@ func (c *conversation) lookup(ctx context.Context, raw string, audit Record, gua
 	return unavailable, audit(Audit{Stage: "web_search", Outcome: "blocked"})
 }
 func (c *conversation) run(ctx context.Context, t Turn, input conversationInput, audit Record, guard, onReply func() error) (outcome, error) {
-	refuse := outcome{"refused", &c.p.Refusal}
+	refuse := outcome{State: "refused", Reply: &c.p.Refusal}
 	if !t.direct() {
 		choice, err := c.model.ask(ctx, "decide", prompt(c.p.General+"\n"+decisionPrompt, input), validateDecision, audit, guard)
 		if err != nil {
@@ -203,7 +205,7 @@ func (c *conversation) run(ctx context.Context, t Turn, input conversationInput,
 			return outcome{}, err
 		}
 		if !allowed {
-			return refuse, nil
+			return c.finishWithSticker(ctx, refuse, c.p.Refusal, guard, audit)
 		}
 	}
 	tone := c.p.General
@@ -253,7 +255,7 @@ func (c *conversation) run(ctx context.Context, t Turn, input conversationInput,
 						return outcome{}, err
 					}
 					if !allowed {
-						return refuse, nil
+						return c.finishWithSticker(ctx, refuse, c.p.Refusal, guard, audit)
 					}
 				}
 			}
@@ -322,8 +324,27 @@ func (c *conversation) run(ctx context.Context, t Turn, input conversationInput,
 			return outcome{}, err
 		}
 		if !allowed {
-			return refuse, nil
+			return c.finishWithSticker(ctx, refuse, c.p.Refusal, guard, audit)
 		}
 	}
-	return outcome{"answered", &text}, nil
+	return c.finishWithSticker(ctx, outcome{State: "answered", Reply: &text}, text, guard, audit)
+}
+
+func (c *conversation) finishWithSticker(ctx context.Context, result outcome, text string, guard func() error, audit Record) (outcome, error) {
+	if result.Reply == nil || c.stickers == nil || result.State == "skipped" {
+		return result, nil
+	}
+	reply := val(result.Reply)
+	sticker, err := c.stickers.choose(ctx, reply, stickerModeFor(result.State, reply), audit, guard)
+	if err != nil {
+		if ctx.Err() != nil {
+			return outcome{}, err
+		}
+		if auditErr := audit(Audit{Stage: "sticker", Outcome: "failed", Data: Fields{"reason": err.Error()}}); auditErr != nil {
+			return outcome{}, auditErr
+		}
+		return result, nil
+	}
+	result.Sticker = sticker
+	return result, nil
 }

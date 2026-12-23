@@ -145,7 +145,12 @@ ON CONFLICT DO NOTHING RETURNING id`
 	qThinkingReject = `UPDATE turns SET thinking_started_at = NULL WHERE id = $1`
 	qFinish         = `UPDATE turns SET state = CASE WHEN $1 OR thinking_started_at IS NOT NULL
           THEN 'ready' ELSE $2 END,
-          reply = $3 WHERE id = $4 AND state = 'processing'`
+          reply = $3, sticker_id = $4 WHERE id = $5 AND state = 'processing'`
+	qStickerCooldown   = `INSERT INTO sticker_cooldowns (channel_id, sticker_id, used_at) VALUES ($1, $2, now())
+          ON CONFLICT (channel_id, sticker_id) DO UPDATE SET used_at = excluded.used_at`
+	qStickerRecorded   = `UPDATE turns SET sticker_cooldown_recorded = true WHERE id = $1 AND NOT sticker_cooldown_recorded`
+	qStickerOnCooldown = `SELECT used_at > (now() - interval '100 seconds') FROM sticker_cooldowns
+          WHERE channel_id = $1 AND sticker_id = $2`
 	qTurnScope = `SELECT t.channel_id, c.guild_id, t.adult, t.epoch, c.observed_at, c.history_after
 FROM turns t JOIN channels c ON c.id = t.channel_id WHERE t.id = $1`
 	qDelivery = `UPDATE turns SET state = $1, response_id = $2
@@ -174,7 +179,7 @@ FROM turns t JOIN channels c ON c.id = t.channel_id WHERE t.id = $1`
                          THEN NULL ELSE $1 END
         WHERE state = 'processing' RETURNING id`
 	qTurn = `SELECT m.id, m.author_id, m.author_name, m.role, m.content, m.created_at, m.reference_id, m.ocr, m.author_is_bot,
-  t.channel_id, t.epoch, t.adult, t.trigger, t.state, t.reply,
+  t.channel_id, t.epoch, t.adult, t.trigger, t.state, t.reply, t.sticker_id, COALESCE(t.sticker_cooldown_recorded, false),
   t.send_started_at, t.send_attempts, t.thinking_id, t.thinking_started_at,
   c.guild_id, c.observed_at, c.history_after
 FROM turns t JOIN channels c ON c.id = t.channel_id
