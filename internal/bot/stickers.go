@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"math/rand"
+	"strings"
 	"time"
 
 	"github.com/disgoorg/disgo/discord"
@@ -153,6 +154,48 @@ func stickerModeFor(outcome, text string) stickerMode {
 		return stickerModeSpecial
 	}
 	return stickerModeNormal
+}
+
+func stickerIDFromFilename(name string) string {
+	if len(name) != 7 || !strings.HasSuffix(name, ".png") {
+		return ""
+	}
+	id := name[:3]
+	if validStickerID(id) {
+		return id
+	}
+	return ""
+}
+
+func stickerDescription(id string) string {
+	for _, s := range stickerCatalog {
+		if s.ID == id {
+			return s.Description
+		}
+	}
+	return ""
+}
+
+func botOwnsMessage(m Message, botID string) bool {
+	return botID != "" && m.AuthorID == botID
+}
+
+// botDeliveredStickerID returns a catalog sticker only when this message is the bot's own
+// and the attachment was actually sent (filename s01.png … s16.png).
+func botDeliveredStickerID(m Message, botID string) string {
+	if !botOwnsMessage(m, botID) {
+		return ""
+	}
+	for _, a := range m.Attachments {
+		if id := stickerIDFromFilename(a.Filename); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func botStickerAttachment(m Message, botID string, a Attachment) bool {
+	return botOwnsMessage(m, botID) && stickerIDFromFilename(a.Filename) != ""
 }
 
 func messageDeliveredSticker(m Message, stickerID string) bool {
