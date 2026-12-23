@@ -12,6 +12,7 @@
 - DuckDB 或 PostgreSQL 保存對話、實際前文和處理記錄。`turn_log` 每則進入處理流程的訊息一列，彙整決策、用量、回覆、來源和工具；按需讀取的前文保存於 `messages`。可啟用向量語意檢索補充較早的同頻道訊息。
 - `command_log` 每個 slash command 一列，記錄執行者、位置、時間、結果及回覆送達狀態。
 - 網路搜尋使用自架 SearXNG。圖片在本機以 Tesseract 讀取繁中、簡中和英文文字。
+- 回覆可附上 reaction 貼圖（見 [ARTWORK.md](ARTWORK.md)）。頻道需授予 Bot「附加檔案」權限才能顯示圖片；未授予時仍會送出文字回覆。
 
 ## 開始使用
 

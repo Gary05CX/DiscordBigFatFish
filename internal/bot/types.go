@@ -12,6 +12,11 @@ import (
 const temporaryError = "聊天暫時無法使用，請稍後再試。"
 const thinkingText = "Thinking"
 
+type channelReply struct {
+	Text    string
+	Sticker string
+}
+
 type Observation struct {
 	GuildID    string `json:"guildId"`
 	ChannelID  string `json:"channelId"`
@@ -52,6 +57,8 @@ type Turn struct {
 	Trigger         string
 	State           string
 	Reply           *string
+	StickerID       *string
+	StickerRecorded bool
 	ThinkingID      *string
 	ThinkingStarted *time.Time
 	SendStarted     *time.Time
@@ -114,6 +121,7 @@ type Entry struct {
 	Event         *Audit         `json:"event,omitempty"`
 	Outcome       string         `json:"outcome,omitempty"`
 	Reply         *string        `json:"reply,omitempty"`
+	StickerID     *string        `json:"stickerId,omitempty"`
 	Data          any            `json:"data,omitempty"`
 	Invocation    *Invocation    `json:"invocation,omitempty"`
 	InteractionID string         `json:"interactionId,omitempty"`

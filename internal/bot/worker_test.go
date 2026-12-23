@@ -33,16 +33,17 @@ func (d *testDiscord) inspect(_ context.Context, s Scope) (*Observation, error) 
 func (d *testDiscord) history(context.Context, string, string, int) ([]Message, error) {
 	return nil, nil
 }
-func (d *testDiscord) send(_ context.Context, _, id, text string) (Message, error) {
+func (d *testDiscord) canAttachFiles(context.Context, Scope) bool { return true }
+func (d *testDiscord) send(_ context.Context, _, id string, reply channelReply) (Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.next++
 	m := Message{ID: nextTestID(100 + d.next), AuthorID: "test-bot", Author: "test-bot", Role: "assistant", Bot: true,
-		Text: text, CreatedAt: nowISO(), ReferenceID: &id, Attachments: []Attachment{}}
+		Text: reply.Text, CreatedAt: nowISO(), ReferenceID: &id, Attachments: []Attachment{}}
 	d.sent[m.ID] = m
 	return m, nil
 }
-func (d *testDiscord) edit(_ context.Context, _, id, text string) (Message, error) {
+func (d *testDiscord) edit(_ context.Context, _, id string, reply channelReply) (Message, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	m, ok := d.sent[id]
@@ -56,8 +57,8 @@ func (d *testDiscord) edit(_ context.Context, _, id, text string) (Message, erro
 		}}
 	}
 	// A response received on Discord can still time out at the HTTP client.
-	alreadySent := m.Text == text
-	m.Text = text
+	alreadySent := m.Text == reply.Text
+	m.Text = reply.Text
 	d.sent[id] = m
 	if !alreadySent {
 		d.deliveries <- m

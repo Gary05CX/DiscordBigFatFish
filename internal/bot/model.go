@@ -108,7 +108,7 @@ func (m *languageModel) askRoute(ctx context.Context, c modelConfig, stage strin
 	switch stage {
 	case "filter_input", "filter_output":
 		timeout, effort, tokens = min(timeout, 60*time.Second), c.ReviewEffort, c.ReviewTokens
-	case "decide", "search_gate":
+	case "decide", "search_gate", "sticker":
 		timeout, effort, tokens = min(timeout, 30*time.Second), c.ControlEffort, c.ControlTokens
 	}
 	retryFormat := false
@@ -207,7 +207,7 @@ func (m *languageModel) askRoute(ctx context.Context, c modelConfig, stage strin
 			return nil, &modelError{stage: stage, failover: "format"}
 		}
 		if effort != "provider" {
-			if stage == "decide" || stage == "search_gate" {
+			if stage == "decide" || stage == "search_gate" || stage == "sticker" {
 				effort = "none"
 			} else if effort != "none" {
 				effort = "low"
