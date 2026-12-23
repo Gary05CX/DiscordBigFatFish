@@ -265,7 +265,7 @@ func (a *application) command(ctx context.Context, w interactionWork) error {
 		case !w.allowedInstall:
 			r = result("denied", "missing_manage_channels", "請由具備管理頻道權限的成員在伺服器文字頻道執行。")
 		case i.Name == "install" && !w.canInstall:
-			r = result("denied", "missing_bot_permissions", "請先授予 Bot 檢視頻道、發送訊息、讀取訊息歷史及附加檔案的權限。")
+			r = result("denied", "missing_bot_permissions", "請先授予 Bot 檢視頻道、發送訊息及讀取訊息歷史的權限。")
 		default:
 			if err = ack(); err == nil {
 				if w.previous != nil {

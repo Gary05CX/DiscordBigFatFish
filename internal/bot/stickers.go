@@ -40,8 +40,12 @@ var stickerCatalog = []struct {
 	{"s12", "喝熱飲、鯨魚馬克杯"},
 	{"s13", "從邊緣探頭張望"},
 	{"s14", "大哭、淚流滿面"},
-	{"s15", "大笑、花瓣飛舞"},
+	{"s15", "搖頭拒絕、花朵飛舞"},
 	{"s16", "揮手打招呼"},
+}
+
+type stickerPicker interface {
+	choose(context.Context, string, stickerMode, Record, func() error) (*string, error)
 }
 
 type stickerChooser struct {
@@ -149,6 +153,19 @@ func stickerModeFor(outcome, text string) stickerMode {
 		return stickerModeSpecial
 	}
 	return stickerModeNormal
+}
+
+func messageDeliveredSticker(m Message, stickerID string) bool {
+	if stickerID == "" {
+		return false
+	}
+	want := stickerID + ".png"
+	for _, a := range m.Attachments {
+		if a.Filename == want {
+			return true
+		}
+	}
+	return false
 }
 
 func openStickerFile(id string) (*discord.File, error) {

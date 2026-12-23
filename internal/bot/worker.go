@@ -141,9 +141,15 @@ func (w *turnWorker) generate(ctx context.Context, t Turn) error {
 			if w.conversation.stickers != nil {
 				sticker, pickErr := w.conversation.stickers.choose(ctx, temporaryError, stickerModeSpecial, record, guard)
 				if pickErr != nil {
-					return pickErr
+					if ctx.Err() != nil {
+						return pickErr
+					}
+					if auditErr := record(Audit{Stage: "sticker", Outcome: "failed", Data: Fields{"reason": pickErr.Error()}}); auditErr != nil {
+						return auditErr
+					}
+				} else {
+					event.StickerID = sticker
 				}
-				event.StickerID = sticker
 			}
 		}
 		event.Data = Fields{"reason": reason}
@@ -245,7 +251,7 @@ func (w *turnWorker) deliver(ctx context.Context, t Turn) (retry time.Duration, 
 	if !ok || (thinking == "" && (expired(&started) || nonceExpired())) {
 		return fail("scope_or_nonce_changed_before_send", nil)
 	}
-	delivery, attached := w.deliveryReply(ctx, t)
+	delivery := w.deliveryReply(ctx, t)
 	var m Message
 	if thinking == "" {
 		m, err = w.discord.send(ctx, t.Scope.ChannelID, t.ID, delivery)
@@ -283,30 +289,31 @@ func (w *turnWorker) deliver(ctx context.Context, t Turn) (retry time.Duration, 
 		}
 		return 150 * time.Millisecond, record(Audit{Stage: stage, Outcome: "uncertain", Data: Fields{"attempts": attempt}})
 	}
-	if attached && val(t.StickerID) != "" {
+	stickerAttached := messageDeliveredSticker(m, val(t.StickerID))
+	if stickerAttached {
 		if err := w.store.recordStickerUse(ctx, t.ID, t.Scope.ChannelID, *t.StickerID); err != nil {
 			return 0, err
 		}
 	}
-	data := Fields{"sticker": optional(val(t.StickerID)), "stickerAttached": attached}
+	data := Fields{"sticker": optional(val(t.StickerID)), "stickerAttached": stickerAttached}
 	return 0, w.journal.commit(ctx, Entry{Kind: "delivery", TurnID: t.ID, Outcome: "sent", Message: &m, Data: data})
 }
 
-func (w *turnWorker) deliveryReply(ctx context.Context, t Turn) (channelReply, bool) {
+func (w *turnWorker) deliveryReply(ctx context.Context, t Turn) channelReply {
 	reply := channelReply{Text: val(t.Reply)}
 	sticker := val(t.StickerID)
 	if sticker == "" {
-		return reply, false
+		return reply
 	}
 	cooling, err := w.store.stickerOnCooldown(ctx, t.Scope.ChannelID, sticker)
 	if err != nil || cooling {
-		return reply, false
+		return reply
 	}
 	if !w.discord.canAttachFiles(ctx, t.Scope) {
-		return reply, false
+		return reply
 	}
 	reply.Sticker = sticker
-	return reply, true
+	return reply
 }
 func (w *turnWorker) process(ctx context.Context, t Turn) error {
 	id := t.ID

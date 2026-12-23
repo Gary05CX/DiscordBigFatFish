@@ -149,31 +149,36 @@ func TestDeliveryReplyCooldownAndPermissions(t *testing.T) {
 	fixtureInput(ctx, t, s, ch, "1200000000000000991", userID, "mention", nil, "")
 	require(t, exec(ctx, s.db, qStickerCooldown, ch.ChannelID, "s05"))
 	t.Run("cooling", func(t *testing.T) {
-		reply, attached := w.deliveryReply(ctx, Turn{Scope: scope, StickerID: ptr("s05"), Reply: ptr("hi")})
-		if attached || reply.Sticker != "" {
-			t.Fatal("should omit cooling sticker", reply, attached)
+		reply := w.deliveryReply(ctx, Turn{Scope: scope, StickerID: ptr("s05"), Reply: ptr("hi")})
+		if reply.Sticker != "" {
+			t.Fatal("should omit cooling sticker", reply)
 		}
 	})
 	t.Run("other sticker", func(t *testing.T) {
-		reply, attached := w.deliveryReply(ctx, Turn{Scope: scope, StickerID: ptr("s06"), Reply: ptr("hi")})
-		if !attached || reply.Sticker != "s06" {
-			t.Fatal("expected s06", reply, attached)
+		reply := w.deliveryReply(ctx, Turn{Scope: scope, StickerID: ptr("s06"), Reply: ptr("hi")})
+		if reply.Sticker != "s06" {
+			t.Fatal("expected s06", reply)
 		}
 	})
 	d.canAttach = false
-	reply, attached := w.deliveryReply(ctx, Turn{Scope: scope, StickerID: ptr("s07"), Reply: ptr("hi")})
-	if attached || reply.Sticker != "" {
-		t.Fatal("missing attach permission", reply, attached)
+	reply := w.deliveryReply(ctx, Turn{Scope: scope, StickerID: ptr("s07"), Reply: ptr("hi")})
+	if reply.Sticker != "" {
+		t.Fatal("missing attach permission", reply)
 	}
 }
 
 type stickerTestDiscord struct {
-	canAttach bool
-	mu        sync.Mutex
-	sent      map[string]Message
+	canAttach    bool
+	rejectAttach bool
+	mu           sync.Mutex
+	sent         map[string]Message
 }
 
-func (d *stickerTestDiscord) inspect(context.Context, Scope) (*Observation, error) { return nil, nil }
+func (d *stickerTestDiscord) inspect(_ context.Context, s Scope) (*Observation, error) {
+	o := s.Observation
+	o.ObservedAt = nowISO()
+	return &o, nil
+}
 func (d *stickerTestDiscord) history(context.Context, string, string, int) ([]Message, error) {
 	return nil, nil
 }
@@ -190,10 +195,14 @@ func (d *stickerTestDiscord) send(_ context.Context, _, id string, reply channel
 	if d.sent == nil {
 		d.sent = map[string]Message{}
 	}
-	if reply.Sticker != "" && !d.canAttach {
-		return Message{}, &rejectedDelivery{code: "50013"}
+	sticker := reply.Sticker
+	if sticker != "" && (!d.canAttach || d.rejectAttach) {
+		sticker = ""
 	}
-	m := Message{ID: "sent-" + id, Text: reply.Text, ReferenceID: &id}
+	m := Message{ID: "sent-" + id, Text: reply.Text, ReferenceID: &id, Attachments: []Attachment{}}
+	if sticker != "" {
+		m.Attachments = []Attachment{{ID: "att-" + id, Filename: sticker + ".png"}}
+	}
 	d.sent[m.ID] = m
 	return m, nil
 }
@@ -215,5 +224,127 @@ func TestOpenStickerFile(t *testing.T) {
 	require(t, err)
 	if file == nil || file.Name != "s14.png" {
 		t.Fatal(file)
+	}
+}
+
+func TestFinishWithStickerSkipsOnChooseError(t *testing.T) {
+	model := &stickerStageFailModel{}
+	c := &conversation{
+		model:    model,
+		stickers: newStickerChooser(model),
+		p:        prompts{Refusal: "拒絕"},
+	}
+	result, err := c.finishWithSticker(context.Background(), outcome{State: "answered", Reply: ptr("回覆正文")}, "回覆正文", nil,
+		func(a Audit) error { return nil })
+	require(t, err)
+	if val(result.Reply) != "回覆正文" || result.Sticker != nil {
+		t.Fatal(result)
+	}
+}
+
+type stickerStageFailModel struct{}
+
+func (m *stickerStageFailModel) ask(_ context.Context, stage string, _ Prompt, _ func(Fields) bool, _ Record, _ func() error) (Fields, error) {
+	if stage == "sticker" {
+		return nil, errors.New("sticker model unavailable")
+	}
+	return nil, errors.New("unexpected stage " + stage)
+}
+
+type failAnswerModel struct{}
+
+func (m *failAnswerModel) ask(_ context.Context, stage string, _ Prompt, _ func(Fields) bool, _ Record, _ func() error) (Fields, error) {
+	if stage != "answer" {
+		return nil, errors.New("unexpected stage " + stage)
+	}
+	return nil, errors.New("answer model unavailable")
+}
+
+type failingChooser struct{}
+
+func (failingChooser) choose(context.Context, string, stickerMode, Record, func() error) (*string, error) {
+	return nil, errors.New("sticker picker unavailable")
+}
+
+func startJournalFlush(ctx context.Context, t *testing.T, j *Journal) func() {
+	t.Helper()
+	flushCtx, flushStop := context.WithCancel(ctx)
+	flushDone := make(chan struct{})
+	go func() {
+		defer close(flushDone)
+		(&application{journal: j, fatal: make(chan error, 1)}).flushLoop(flushCtx)
+	}()
+	return func() { flushStop(); <-flushDone }
+}
+func TestWorkerFailedTurnKeepsTemporaryErrorWithoutSticker(t *testing.T) {
+	ctx := context.Background()
+	s := fixtureDB(t, "duckdb", true)
+	j, err := openJournal(t.TempDir(), s.apply)
+	require(t, err)
+	defer j.close()
+	stopFlush := startJournalFlush(ctx, t, j)
+	defer stopFlush()
+	ch := fixtureObservation(roomID)
+	status, err := s.changeInstallation(ctx, ch, "install", Invocation{ID: "1200000000000000004", ActorID: userID, At: nowISO()})
+	require(t, err)
+	if !status.Enabled {
+		t.Fatal(status)
+	}
+	turnID := "1200000000000000101"
+	fixtureInput(ctx, t, s, ch, turnID, userID, "mention", nil, "")
+	discord := &stickerTestDiscord{canAttach: true}
+	w := &turnWorker{
+		store: s, journal: j, discord: discord,
+		context: &contextBuilder{store: s, discord: discord, botID: "test-bot", historyLimit: 20},
+		conversation: &conversation{
+			model:    &failAnswerModel{},
+			stickers: failingChooser{},
+			p:        prompts{General: "測試"},
+		},
+	}
+	claimed, err := s.claim(ctx, nil, true, false, false)
+	require(t, err)
+	if claimed == nil || claimed.ID != turnID {
+		t.Fatalf("claim: %+v", claimed)
+	}
+	require(t, w.generate(ctx, *claimed))
+	var reply, stickerID *string
+	var outcome string
+	require(t, s.db.QueryRowContext(ctx, "SELECT state, reply, sticker_id FROM turns WHERE id=$1", turnID).Scan(&outcome, &reply, &stickerID))
+	if outcome != "ready" || val(reply) != temporaryError || stickerID != nil {
+		t.Fatalf("turn state=%s reply=%v sticker=%v", outcome, reply, stickerID)
+	}
+}
+
+func TestDeliverSkipsCooldownWhenAttachFallback(t *testing.T) {
+	ctx := context.Background()
+	s := fixtureDB(t, "duckdb", true)
+	ch := fixtureObservation(roomID)
+	status, err := s.changeInstallation(ctx, ch, "install", Invocation{ID: "1200000000000000004", ActorID: userID, At: nowISO()})
+	require(t, err)
+	if !status.Enabled {
+		t.Fatal(status)
+	}
+	turnID := "1200000000000000102"
+	fixtureInput(ctx, t, s, ch, turnID, userID, "mention", nil, "")
+	require(t, exec(ctx, s.db, "UPDATE turns SET state='processing' WHERE id=$1", turnID))
+	require(t, s.apply(ctx, uuid.NewString(), Entry{Kind: "finish", TurnID: turnID, Outcome: "answered", Reply: ptr("答案"), StickerID: ptr("s08")}))
+	d := &stickerTestDiscord{canAttach: true, rejectAttach: true}
+	w := &turnWorker{store: s, discord: d, conversation: &conversation{}}
+	tu, err := s.loadTurn(ctx, s.db, turnID)
+	require(t, err)
+	delivery := w.deliveryReply(ctx, tu)
+	if delivery.Sticker != "s08" {
+		t.Fatal("expected sticker in delivery attempt", delivery)
+	}
+	m, err := d.send(ctx, tu.Scope.ChannelID, turnID, delivery)
+	require(t, err)
+	if messageDeliveredSticker(m, "s08") {
+		t.Fatal("fallback should leave message without sticker file")
+	}
+	var recorded bool
+	require(t, s.db.QueryRowContext(ctx, "SELECT sticker_cooldown_recorded FROM turns WHERE id=$1", turnID).Scan(&recorded))
+	if recorded {
+		t.Fatal("cooldown must not be recorded without attachment")
 	}
 }

@@ -121,7 +121,7 @@ type modelAsker interface {
 type conversation struct {
 	model      modelAsker
 	p          prompts
-	stickers   *stickerChooser
+	stickers   stickerPicker
 	memory     *contextBuilder
 	searchRoot string
 	client     *http.Client
@@ -337,7 +337,13 @@ func (c *conversation) finishWithSticker(ctx context.Context, result outcome, te
 	reply := val(result.Reply)
 	sticker, err := c.stickers.choose(ctx, reply, stickerModeFor(result.State, reply), audit, guard)
 	if err != nil {
-		return outcome{}, err
+		if ctx.Err() != nil {
+			return outcome{}, err
+		}
+		if auditErr := audit(Audit{Stage: "sticker", Outcome: "failed", Data: Fields{"reason": err.Error()}}); auditErr != nil {
+			return outcome{}, auditErr
+		}
+		return result, nil
 	}
 	result.Sticker = sticker
 	return result, nil
