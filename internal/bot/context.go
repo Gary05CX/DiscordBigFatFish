@@ -8,15 +8,17 @@ import (
 )
 
 type contextMessage struct {
-	ID              string  `json:"id"`
-	ReferenceID     *string `json:"referenceId"`
-	Author          string  `json:"author"`
-	AuthorID        string  `json:"authorId"`
-	Bot             bool    `json:"isBot"`
-	Role            string  `json:"role"`
-	Text            string  `json:"text"`
-	ImageText       string  `json:"imageText,omitempty"`
-	AttachmentCount int     `json:"attachmentCount,omitempty"`
+	ID                 string  `json:"id"`
+	ReferenceID        *string `json:"referenceId"`
+	Author             string  `json:"author"`
+	AuthorID           string  `json:"authorId"`
+	Bot                bool    `json:"isBot"`
+	Role               string  `json:"role"`
+	Text               string  `json:"text"`
+	ImageText          string  `json:"imageText,omitempty"`
+	AttachmentCount    int     `json:"attachmentCount,omitempty"`
+	StickerID          string  `json:"stickerId,omitempty"`
+	StickerDescription string  `json:"stickerDescription,omitempty"`
 }
 type conversationInput struct {
 	Self struct {
@@ -29,12 +31,16 @@ type conversationInput struct {
 		Text string `json:"text"`
 	} `json:"knowledge,omitempty"`
 }
+type attachmentOCR interface {
+	read(context.Context, Attachment) (string, error)
+}
+
 type contextBuilder struct {
 	store                                 *Store
 	discord                               chatDiscord
 	botID                                 string
 	embed                                 *embedder
-	ocr                                   *imageReader
+	ocr                                   attachmentOCR
 	historyLimit, memoryLimit, imageLimit int
 	similarity                            float64
 }
@@ -47,9 +53,14 @@ func contextSnapshot(m Message, botID string, current bool) contextMessage {
 	if current {
 		textLimit, ocrLimit = 4000, 2400
 	}
-	return contextMessage{ID: m.ID, ReferenceID: m.ReferenceID, Author: clip(m.Author, 100), AuthorID: m.AuthorID,
+	snap := contextMessage{ID: m.ID, ReferenceID: m.ReferenceID, Author: clip(m.Author, 100), AuthorID: m.AuthorID,
 		Bot: m.Bot || m.Role == "assistant", Role: m.Role, Text: clip(withoutMention(m.Text, botID), textLimit),
 		ImageText: clip(val(m.OCR), ocrLimit), AttachmentCount: len(m.Attachments)}
+	if id := botDeliveredStickerID(m, botID); id != "" {
+		snap.StickerID = id
+		snap.StickerDescription = stickerDescription(id)
+	}
+	return snap
 }
 func forMemory(m Message, botID string) string {
 	text, ocr := withoutMention(m.Text, botID), val(m.OCR)
@@ -69,7 +80,7 @@ func (b *contextBuilder) recognize(ctx context.Context, m Message, audit Record)
 	extracted := []string{}
 	failed := false
 	for _, a := range m.Attachments {
-		if !eligibleImage(a) {
+		if !eligibleImage(a) || botStickerAttachment(m, b.botID, a) {
 			continue
 		}
 		count++
